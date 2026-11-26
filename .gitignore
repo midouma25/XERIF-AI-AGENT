@@ -1,4 +1,4 @@
-# Environment Variables and API Keys
+﻿# Environment Variables and API Keys
 .env
 .env.*
 !.env.example
