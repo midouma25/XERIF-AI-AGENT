@@ -1,0 +1,56 @@
+# Environment Variables and API Keys
+.env
+.env.*
+!.env.example
+
+# Node.js Dependencies and Logs
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-store/
+
+# Next.js / Frontend Build Outputs
+.next/
+out/
+build/
+dist/
+.vercel/
+
+# Python / Whisper / Local AI Models
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+*.pt
+*.bin
+*.onnx
+*.gguf
+models/
+
+# Local Vector Databases and Storage
+chroma_db/
+qdrant_storage/
+vector_store/
+*.sqlite3
+*.db
+
+# Temporary Audio, Video, Screenshots and Uploads
+temp/
+tmp/
+uploads/
+logs/
+*.mp3
+*.wav
+*.ogg
+*.mp4
+*.log
+
+# IDE and OS System Files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
