@@ -1,0 +1,156 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { modelRouter } from '../router/ModelRouter.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const STORE_DIR = path.resolve(__dirname, '../../../vector_store');
+const STORE_FILE = path.join(STORE_DIR, 'xerif_vectors.json');
+
+/**
+ * مخزن المتجهات الدلالي المحلي لـ XERIF-AI AGENT
+ * يعمل محلياً بالكامل باستخدام nomic-embed-text على كرت RTX 2060 SUPER
+ */
+export class LocalVectorStore {
+  constructor() {
+    this.documents = [];
+    this.fileHashes = {};
+    this.initialized = false;
+    this.saveTimer = null;
+  }
+
+  async init() {
+    if (this.initialized) return;
+    try {
+      await fs.mkdir(STORE_DIR, { recursive: true });
+      const raw = await fs.readFile(STORE_FILE, 'utf-8');
+      const parsed = JSON.parse(raw);
+      this.documents = Array.isArray(parsed.documents) ? parsed.documents : [];
+      this.fileHashes = parsed.fileHashes || {};
+      console.log(`🧠 [XERIF-AI VectorStore]: تم تحميل ${this.documents.length} قطعة معرفية مفهرسة محلياً.`);
+    } catch {
+      this.documents = [];
+      this.fileHashes = {};
+      await this.persistNow();
+    }
+    this.initialized = true;
+  }
+
+  schedulePersist() {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      this.persistNow().catch((err) => console.error('[XERIF-AI VectorStore] Save error:', err.message));
+    }, 1000);
+  }
+
+  async persistNow() {
+    await fs.mkdir(STORE_DIR, { recursive: true });
+    const payload = JSON.stringify({
+      system: 'XERIF-AI AGENT',
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      fileHashes: this.fileHashes,
+      documents: this.documents,
+    });
+    await fs.writeFile(STORE_FILE, payload, 'utf-8');
+  }
+
+  static computeHash(text) {
+    return crypto.createHash('sha256').update(text).digest('hex');
+  }
+
+  static cosineSimilarity(vecA, vecB) {
+    if (!vecA || !vecB || vecA.length !== vecB.length) return 0;
+    let dot = 0;
+    let normA = 0;
+    let normB = 0;
+    for (let i = 0; i < vecA.length; i++) {
+      dot += vecA[i] * vecB[i];
+      normA += vecA[i] * vecA[i];
+      normB += vecB[i] * vecB[i];
+    }
+    const denom = Math.sqrt(normA) * Math.sqrt(normB);
+    return denom === 0 ? 0 : dot / denom;
+  }
+
+  isSourceUnchanged(source, fullContentHash) {
+    return this.fileHashes[source] === fullContentHash;
+  }
+
+  setSourceHash(source, fullContentHash) {
+    this.fileHashes[source] = fullContentHash;
+  }
+
+  removeBySource(source) {
+    this.documents = this.documents.filter((doc) => doc.source !== source);
+    delete this.fileHashes[source];
+    this.schedulePersist();
+  }
+
+  async upsertChunk({ source, chunkIndex = 0, content, metadata = {} }) {
+    await this.init();
+    const cleanText = content.trim();
+    if (!cleanText) return null;
+
+    const hash = LocalVectorStore.computeHash(cleanText);
+    const id = `${source}::${chunkIndex}`;
+    const existing = this.documents.find((d) => d.id === id);
+
+    if (existing && existing.hash === hash) {
+      return existing;
+    }
+
+    const embedding = await modelRouter.createEmbedding(cleanText);
+    const record = {
+      id,
+      source,
+      chunkIndex,
+      content: cleanText,
+      hash,
+      metadata,
+      embedding,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (existing) {
+      Object.assign(existing, record);
+    } else {
+      this.documents.push(record);
+    }
+
+    this.schedulePersist();
+    return record;
+  }
+
+  async search(query, { topK = 5, minScore = 0.35, sourcePrefix = null } = {}) {
+    await this.init();
+    if (this.documents.length === 0) return [];
+
+    const queryEmbedding = await modelRouter.createEmbedding(query);
+
+    return this.documents
+      .filter((doc) => (!sourcePrefix ? true : doc.source.startsWith(sourcePrefix)))
+      .map((doc) => ({
+        id: doc.id,
+        source: doc.source,
+        chunkIndex: doc.chunkIndex,
+        content: doc.content,
+        metadata: doc.metadata,
+        score: LocalVectorStore.cosineSimilarity(queryEmbedding, doc.embedding),
+      }))
+      .filter((item) => item.score >= minScore)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, topK);
+  }
+
+  getStats() {
+    return {
+      totalChunks: this.documents.length,
+      indexedSourcesCount: Object.keys(this.fileHashes).length,
+    };
+  }
+}
+
+export const localVectorStore = new LocalVectorStore();
