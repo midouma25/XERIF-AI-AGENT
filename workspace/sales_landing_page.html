@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>صفحة هبوط مبيعات احترافية</title>
+<meta name="description" content="اكتشف مميزات منتجنا المميز واحصل على عرض خاص الآن!">
+<meta name="keywords" content="منتج, مبيعات, عرض, خدمة, تحويل الزوار, CTA">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" integrity="sha512-..." crossorigin="anonymous" referrerpolicy="no-referrer" />
+<style>
+  body{font-family:'Cairo',sans-serif;margin:0;padding:0;background:#f9f9f9;color:#333;}
+  a{color:inherit;text-decoration:none;}
+  .container{max-width:1200px;margin:auto;padding:0 15px;}
+  header{background:#0d6efd;color:#fff;padding:60px 0;text-align:center;}
+  header h1{font-size:2.8rem;margin-bottom:15px;}
+  header p{font-size:1.2rem;margin-bottom:25px;}
+  .cta-btn{background:#ffc107;color:#212529;padding:12px 30px;border:none;border-radius:5px;font-size:1rem;cursor:pointer;transition:background .3s;}
+  .cta-btn:hover{background:#e0a800;}
+  .features{display:flex;flex-wrap:wrap;justify-content:space-between;margin:40px 0;}
+  .feature-card{background:#fff;flex:1 1 calc(33% - 20px);margin:10px;padding:20px;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.1);text-align:center;}
+  .feature-card i{font-size:2.5rem;color:#0d6efd;margin-bottom:10px;}
+  .testimonials{background:#e9ecef;padding:40px 0;}
+  .testimonial{max-width:800px;margin:auto;background:#fff;padding:20px;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.1);margin-bottom:20px;}
+  .testimonial img{width:60px;height:60px;border-radius:50%;object-fit:cover;margin-right:15px;}
+  .testimonial-content{display:flex;align-items:center;}
+  .testimonial-text{flex:1;}
+  .subscribe{background:#fff;padding:30px;margin:40px 0;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.1);}
+  .subscribe h2{margin-bottom:20px;}
+  .subscribe form{display:flex;flex-wrap:wrap;gap:10px;}
+  .subscribe input{flex:1;padding:10px;border:1px solid #ced4da;border-radius:5px;}
+  .subscribe button{padding:10px 20px;background:#0d6efd;color:#fff;border:none;border-radius:5px;cursor:pointer;}
+  footer{background:#212529;color:#fff;padding:20px 0;text-align:center;}
+  .social-icons a{margin:0 8px;color:#fff;font-size:1.2rem;}
+  @media(max-width:768px){
+    .features{flex-direction:column;}
+    .feature-card{flex:1 1 100%;}
+    header h1{font-size:2.2rem;}
+  }
+</style>
+</head>
+<body>
+<header class="container">
+  <h1>اكتشف القوة الحقيقية لمنتجنا</h1>
+  <p>حل مبتكر يرفع مستوى أعمالك ويزيد من مبيعاتك بسرعة.</p>
+  <button class="cta-btn" onclick="document.getElementById('subscribe-section').scrollIntoView({behavior:'smooth'});">احصل على العرض الآن</button>
+</header>
+
+<section class="container features">
+  <div class="feature-card">
+    <i class="fas fa-bolt"></i>
+    <h3>سرعة فائقة</h3>
+    <p>أداء عالي يضمن استجابة سريعة وتجربة مستخدم سلسة.</p>
+  </div>
+  <div class="feature-card">
+    <i class="fas fa-shield-alt"></i>
+    <h3>أمان موثوق</h3>
+    <p>حماية متكاملة لبياناتك ومعلومات عملائك.</p>
+  </div>
+  <div class="feature-card">
+    <i class="fas fa-thumbs-up"></i>
+    <h3>سهولة الاستخدام</h3>
+    <p>واجهة بديهية تجعل الإدارة بسيطة حتى للمبتدئين.</p>
+  </div>
+</section>
+
+<section class="testimonials">
+  <div class="container">
+    <h2 style="text-align:center;margin-bottom:30px;">آراء العملاء</h2>
+    <div class="testimonial">
+      <div class="testimonial-content">
+        <img src="https://i.pravatar.cc/60?img=1" alt="عميل 1">
+        <div class="testimonial-text">
+          <p>"هذا المنتج غير توقعاتي! زادت مبيعاتي بنسبة 30% خلال شهر واحد فقط."</p>
+          <strong>- أحمد علي</strong>
+        </div>
+      </div>
+    </div>
+    <div class="testimonial">
+      <div class="testimonial-content">
+        <img src="https://i.pravatar.cc/60?img=2" alt="عميل 2">
+        <div class="testimonial-text">
+          <p>"دعم فني ممتاز وتجربة مستخدم لا مثيل لها. أوصي به للجميع."</p>
+          <strong>- سارة محمد</strong>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="subscribe-section" class="container subscribe">
+  <h2>اشترك الآن للحصول على عرض خاص</h2>
+  <form id="subscribe-form" onsubmit="return validateForm();">
+    <input type="text" id="name" placeholder="الاسم الكامل" required>
+    <input type="email" id="email" placeholder="البريد الإلكتروني" required>
+    <button type="submit">إرسال</button>
+  </form>
+</section>
+
+<footer>
+  <div class="container">
+    <div class="social-icons">
+      <a href="#" aria-label="فيسبوك"><i class="fab fa-facebook-f"></i></a>
+      <a href="#" aria-label="تويتر"><i class="fab fa-twitter"></i></a>
+      <a href="#" aria-label="إنستغرام"><i class="fab fa-instagram"></i></a>
+      <a href="#" aria-label="لينكدإن"><i class="fab fa-linkedin-in"></i></a>
+    </div>
+    <p>© 2026 جميع الحقوق محفوظة. شركتنا.</p>
+    <p><a href="#" style="color:#fff;">سياسة الخصوصية</a> | <a href="#" style="color:#fff;">الشروط والأحكام</a></p>
+  </div>
+</footer>
+
+<script>
+function validateForm(){
+  const name=document.getElementById('name').value.trim();
+  const email=document.getElementById('email').value.trim();
+  if(!name||!email){
+    alert('الرجاء ملء جميع الحقول.');
+    return false;
+  }
+  // Simple email regex
+  const emailPattern=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if(!emailPattern.test(email)){
+    alert('الرجاء إدخال بريد إلكتروني صالح.');
+    return false;
+  }
+  alert('تم الإرسال بنجاح! سنقوم بالتواصل معك قريباً.');
+  // Here you could add AJAX request to backend.
+  return false; // Prevent actual form submission for demo
+}
+</script>
+
+<!-- Google Analytics Placeholder -->
+<script>
+// Replace with your GA tracking code
+</script>
+</body>
+</html>

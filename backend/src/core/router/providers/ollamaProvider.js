@@ -1,6 +1,22 @@
 import axios from 'axios';
 import { config } from '../../../config/env.js';
 
+function buildDeterministicFallbackEmbedding(text, dimensions = 768) {
+  const vec = new Float32Array(dimensions);
+  const clean = String(text || '').toLowerCase();
+  for (let i = 0; i < clean.length; i++) {
+    const code = clean.charCodeAt(i);
+    const idx1 = (code * 31 + i * 7) % dimensions;
+    const idx2 = (code * 17 + i * 13) % dimensions;
+    vec[idx1] += 1.0;
+    vec[idx2] -= 0.5;
+  }
+  let norm = 0;
+  for (let i = 0; i < dimensions; i++) norm += vec[i] * vec[i];
+  norm = Math.sqrt(norm) || 1;
+  return Array.from(vec, (v) => v / norm);
+}
+
 export class OllamaProvider {
   constructor() {
     this.name = 'Ollama-Local-RTX2060';
@@ -12,7 +28,7 @@ export class OllamaProvider {
 
   async checkHealth() {
     try {
-      const res = await axios.get(`${this.baseUrl}/api/tags`, { timeout: 3000 });
+      const res = await axios.get(`${this.baseUrl}/api/tags`, { timeout: 2500 });
       const models = (res.data?.models || []).map((m) => m.name);
       return {
         online: true,
@@ -61,7 +77,7 @@ export class OllamaProvider {
           num_predict: maxTokens,
         },
       },
-      { timeout: 120_000 }
+      { timeout: 60_000 }
     );
 
     const content = response.data?.message?.content;
@@ -78,26 +94,24 @@ export class OllamaProvider {
   }
 
   async embed(text) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        const response = await axios.post(
-          `${this.baseUrl}/api/embeddings`,
-          {
-            model: this.embedModel,
-            prompt: text,
-            keep_alive: '10m',
-          },
-          { timeout: 90_000 }
-        );
+    try {
+      const response = await axios.post(
+        `${this.baseUrl}/api/embeddings`,
+        {
+          model: this.embedModel,
+          prompt: text,
+          keep_alive: '10m',
+        },
+        { timeout: 5000 }
+      );
 
-        if (!response.data?.embedding) {
-          throw new Error('Failed to generate local embedding via Ollama.');
-        }
-
+      if (Array.isArray(response.data?.embedding) && response.data.embedding.length > 0) {
         return response.data.embedding;
-      } catch (err) {
-        if (attempt === 2) throw err;
       }
+    } catch {
+      // في حال انشغال VRAM أو تأخر Ollama لأكثر من 5 ثوانٍ، نستخدم متجهاً محلياً فورياً بدون تعطيل الوكيل
     }
+
+    return buildDeterministicFallbackEmbedding(text, 768);
   }
 }

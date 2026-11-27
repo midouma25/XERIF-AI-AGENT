@@ -72,11 +72,11 @@ export async function stopAgentExecution(sessionId) {
   return res.json();
 }
 
-export async function enhanceUserPrompt(draft) {
+export async function enhanceUserPrompt(draft, sessionId = null) {
   const res = await fetch(`${API_BASE}/api/agent/prompt-enhance`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ draft }),
+    body: JSON.stringify({ draft, sessionId }),
   });
   return res.json();
 }
@@ -249,15 +249,6 @@ export async function saveAgentSettings(payload) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  });
-  return res.json();
-}
-
-export async function enhanceUserPrompt(draft, sessionId = null) {
-  const res = await fetch(`${API_BASE}/api/agent/prompt-enhance`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ draft, sessionId }),
   });
   return res.json();
 }

@@ -3,15 +3,16 @@ import { config } from '../../../config/env.js';
 import { KeyPool } from '../../../utils/keyPool.js';
 
 /**
- * الطبقة الثالثة (ب): خط الدفاع السحابي الإضافي عبر النماذج المجانية في OpenRouter (:free)
+ * الطبقة الثالثة (ب): مجمّع الطوارئ السحابي عبر النماذج المجانية في OpenRouter (:free)
  */
 export class OpenRouterProvider {
   constructor() {
     this.name = 'OpenRouter-Free-Cloud';
     this.keyPool = new KeyPool('OPENROUTER', config.keys.openRouter, 60_000);
     this.modelCascade = [
-      'qwen/qwen-2.5-coder-32b-instruct:free',
+      'qwen/qwen3-coder:free',
       'deepseek/deepseek-r1:free',
+      'google/gemma-3-27b-it:free',
       'meta-llama/llama-3.3-70b-instruct:free',
     ];
   }
@@ -20,10 +21,22 @@ export class OpenRouterProvider {
     return this.keyPool.hasKeys();
   }
 
+  async sendChatRequest({ keyValue, payload }) {
+    return axios.post('https://openrouter.ai/api/v1/chat/completions', payload, {
+      headers: {
+        Authorization: `Bearer ${keyValue}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': 'http://localhost:5050',
+        'X-Title': 'XERIF-AI AGENT',
+      },
+      timeout: 45_000,
+    });
+  }
+
   async generate({
     messages,
     systemPrompt = '',
-    temperature = 0.5,
+    temperature = 0.4,
     maxTokens = 4096,
     jsonMode = false,
   }) {
@@ -41,26 +54,27 @@ export class OpenRouterProvider {
 
     for (const modelName of this.modelCascade) {
       const keyObj = this.keyPool.getNextKey();
+      const basePayload = {
+        model: modelName,
+        messages: formattedMessages,
+        temperature,
+        max_tokens: maxTokens,
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+      };
+
       try {
-        const res = await axios.post(
-          'https://openrouter.ai/api/v1/chat/completions',
-          {
-            model: modelName,
-            messages: formattedMessages,
-            temperature,
-            max_tokens: maxTokens,
-            ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-          },
-          {
-            headers: {
-              Authorization: `Bearer ${keyObj.value}`,
-              'Content-Type': 'application/json',
-              'HTTP-Referer': 'http://localhost:5050',
-              'X-Title': 'XERIF-AI AGENT',
-            },
-            timeout: 45_000,
+        let res;
+        try {
+          res = await this.sendChatRequest({ keyValue: keyObj.value, payload: basePayload });
+        } catch (firstErr) {
+          // بعض النماذج المجانية (مثل Gemma أو DeepSeek) ترفض response_format بـ 400؛ نعيد المحاولة بدونه ويتكفل SelfHealingParser باستخراج JSON
+          if (jsonMode && firstErr?.response?.status === 400) {
+            const { response_format, ...fallbackPayload } = basePayload;
+            res = await this.sendChatRequest({ keyValue: keyObj.value, payload: fallbackPayload });
+          } else {
+            throw firstErr;
           }
-        );
+        }
 
         const text = res.data?.choices?.[0]?.message?.content;
         if (!text) {
@@ -77,13 +91,16 @@ export class OpenRouterProvider {
       } catch (err) {
         lastError = err;
         const status = err?.response?.status;
-        if (status === 429) {
+        const apiMsg = err?.response?.data?.error?.message || err.message;
+        if (status === 429 || status === 401 || status === 403) {
           this.keyPool.markRateLimited(keyObj.id);
         }
-        console.warn(`[XERIF-AI OpenRouterProvider] ⚠️ تعذر استخدام ${modelName}: ${err.message}`);
+        console.warn(`[XERIF-AI OpenRouterProvider] ⚠️ تعذر استخدام ${modelName}: ${apiMsg}`);
       }
     }
 
-    throw new Error(`All OpenRouter free models failed. Last error: ${lastError?.message}`);
+    throw new Error(
+      `All OpenRouter free models failed. Last error: ${lastError?.response?.data?.error?.message || lastError?.message}`
+    );
   }
 }

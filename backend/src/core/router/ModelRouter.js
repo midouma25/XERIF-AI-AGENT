@@ -4,12 +4,14 @@ import { OllamaProvider } from './providers/ollamaProvider.js';
 import { GeminiProvider } from './providers/geminiProvider.js';
 import { GroqProvider } from './providers/groqProvider.js';
 import { OpenRouterProvider } from './providers/openRouterProvider.js';
+import { OpenAICompatiblePoolProvider } from './providers/openAICompatiblePoolProvider.js';
 
 export class ModelRouter {
   constructor() {
     this.ollama = new OllamaProvider();
     this.gemini = new GeminiProvider();
     this.groq = new GroqProvider();
+    this.extraPool = new OpenAICompatiblePoolProvider();
     this.openRouter = new OpenRouterProvider();
     this.mode = config.defaultRouterMode;
   }
@@ -35,6 +37,7 @@ export class ModelRouter {
       tier2_heavyCloud: this.gemini.keyPool.getStats(),
       tier3a_fastCloud: this.groq.keyPool.getStats(),
       tier3b_backupCloud: this.openRouter.keyPool.getStats(),
+      tier3c_unifiedExtraPool: this.extraPool.getStats(),
     };
   }
 
@@ -58,40 +61,38 @@ export class ModelRouter {
       return ['ollama'];
     }
 
-    // السياقات الضخمة (>18K حرف) تتجه مباشرة إلى Gemini لتجنب حدود TPM في Groq
+    // السياقات الضخمة (>18K حرف) تتجه إلى Gemini ثم Z.ai/ExtraPool (سياق 200K) ثم OpenRouter لتجنب سقف 8K في Groq
     if (estimatedChars > 18_000) {
       return activeMode === 'cloud'
-        ? ['gemini', 'openRouter', 'groq']
-        : ['gemini', 'openRouter', 'groq', 'ollama'];
+        ? ['gemini', 'extraPool', 'openRouter', 'groq']
+        : ['gemini', 'extraPool', 'openRouter', 'groq', 'ollama'];
     }
 
     if (activeMode === 'cloud') {
       switch (taskType) {
         case 'fast':
-          return ['groq', 'gemini', 'openRouter'];
+          return ['groq', 'gemini', 'extraPool', 'openRouter'];
         case 'reasoning':
         case 'coding':
         default:
-          return ['gemini', 'groq', 'openRouter'];
+          return ['gemini', 'groq', 'extraPool', 'openRouter'];
       }
     }
 
-    // الوضع الهجين الذكي (auto):
-    // المهام السريعة والقصيرة (< 800 حرف) -> RTX 2060 محلياً لتوفير حصة السحابة
+    // الوضع الهجين الذكي (auto)
     if (taskType === 'fast' && estimatedChars < 800) {
-      return ['ollama', 'groq', 'gemini', 'openRouter'];
+      return ['ollama', 'groq', 'gemini', 'extraPool', 'openRouter'];
     }
 
-    // المهام البرمجية والتوليد الكثيف -> السحابة الفائقة أولاً (< 8 ثوانٍ) مع بقاء Ollama كاحتياطي مضمون
     switch (taskType) {
       case 'private_coding':
-        return ['ollama', 'gemini', 'groq', 'openRouter'];
+        return ['ollama', 'gemini', 'extraPool', 'groq', 'openRouter'];
       case 'fast':
-        return ['groq', 'gemini', 'openRouter', 'ollama'];
+        return ['groq', 'gemini', 'extraPool', 'openRouter', 'ollama'];
       case 'reasoning':
       case 'coding':
       default:
-        return ['gemini', 'groq', 'openRouter', 'ollama'];
+        return ['gemini', 'groq', 'extraPool', 'openRouter', 'ollama'];
     }
   }
 
@@ -150,6 +151,15 @@ export class ModelRouter {
             systemPrompt,
             temperature,
             maxTokens: Math.min(maxTokens, 4096),
+            jsonMode,
+          });
+        } else if (providerKey === 'extraPool') {
+          if (!this.extraPool.isAvailable()) continue;
+          rawResult = await this.extraPool.generate({
+            messages,
+            systemPrompt,
+            temperature,
+            maxTokens: Math.min(maxTokens, 8192),
             jsonMode,
           });
         } else if (providerKey === 'openRouter') {

@@ -1,17 +1,26 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import { modelRouter } from '../router/ModelRouter.js';
 import { memoryManager } from '../memory/MemoryManager.js';
 import { toolRegistry } from './ToolRegistry.js';
 import { AgentPrompts } from './AgentPrompts.js';
 import { SelfHealingParser } from '../../utils/selfHealingParser.js';
+import { promptBuilder } from './PromptBuilder.js';
+
+const DEFAULT_USER_WORKSPACE = process.cwd().toLowerCase().endsWith('\\backend')
+  ? path.resolve(process.cwd(), '..', 'workspace')
+  : path.resolve(process.cwd(), 'workspace');
+
+fs.mkdirSync(DEFAULT_USER_WORKSPACE, { recursive: true });
 
 export class AgentLoop extends EventEmitter {
   constructor() {
     super();
     this.maxIterations = 12;
     this.pendingApprovals = new Map();
-    this.activeRuns = new Map(); // sessionId -> { runId, aborted: boolean }
+    this.activeRuns = new Map();
   }
 
   abortSession(sessionId) {
@@ -30,6 +39,18 @@ export class AgentLoop extends EventEmitter {
       timestamp: new Date().toISOString(),
       ...payload,
     });
+  }
+
+  resolveSafeWorkspace(rawWorkspace) {
+    if (!rawWorkspace) return DEFAULT_USER_WORKSPACE;
+    const normalized = String(rawWorkspace).trim().replace(/[\\/]+$/, '');
+    if (
+      normalized.toLowerCase().endsWith('\\backend') ||
+      normalized.toLowerCase().endsWith('/backend')
+    ) {
+      return DEFAULT_USER_WORKSPACE;
+    }
+    return normalized;
   }
 
   async run({
@@ -56,10 +77,10 @@ export class AgentLoop extends EventEmitter {
     this.on('agent_event', listener);
 
     try {
-      this.emitStep(runId, 'status', { message: 'جاري استرجاع السياق والذاكرة طويلة المدى...' });
+      this.emitStep(runId, 'status', { message: 'جاري استرجاع السياق وسجل استمرارية الجلسة...' });
 
       const conv = await memoryManager.getOrCreateConversation(sessionId);
-      const workspacePath = conv.activeWorkspace || process.cwd();
+      const workspacePath = this.resolveSafeWorkspace(conv.activeWorkspace);
       const augmented = await memoryManager.buildAugmentedContext(sessionId, userMessage);
 
       await memoryManager.appendMessage(sessionId, {
@@ -67,14 +88,27 @@ export class AgentLoop extends EventEmitter {
         content: userMessage,
       });
 
-      const systemPrompt = AgentPrompts.buildDecisionPrompt({
+      const safeContextBlock =
+        typeof augmented.contextBlock === 'string' && augmented.contextBlock.length > 3000
+          ? `${augmented.contextBlock.slice(0, 3000)}\n... [TRUNCATED]`
+          : augmented.contextBlock;
+
+      const baseSystemPrompt = AgentPrompts.buildDecisionPrompt({
         toolsSchema: toolRegistry.getToolsPromptSchema(),
-        augmentedContext: augmented.contextBlock,
+        augmentedContext: safeContextBlock,
         workspacePath,
       });
 
+      const systemPrompt = promptBuilder.buildSystemPrompt({
+        basePrompt: baseSystemPrompt,
+        sessionId,
+        userMessage,
+        modeOverride,
+      });
+
+      const contextCharBudget = modeOverride === 'local' ? 2400 : 4800;
       const scratchpadMessages = [
-        ...augmented.recentMessages,
+        ...promptBuilder.buildWindowedMessages(augmented.recentMessages, contextCharBudget),
         { role: 'user', content: userMessage },
       ];
 
@@ -90,7 +124,7 @@ export class AgentLoop extends EventEmitter {
 
         this.emitStep(runId, 'thinking', {
           step,
-          message: `الخطوة ${step}: تحليل الخطة واتخاذ القرار...`,
+          message: `الخطوة ${step}: تحليل السياق واتخاذ القرار...`,
         });
 
         const decisionResult = await modelRouter.generate({
@@ -98,7 +132,8 @@ export class AgentLoop extends EventEmitter {
           messages: scratchpadMessages,
           taskType,
           modeOverride,
-          temperature: 0.25,
+          temperature: 0.35,
+          maxTokens: 12288,
           jsonMode: true,
           requiredJsonKeys: ['thought', 'action'],
           allowTextFallback: true,
@@ -232,6 +267,12 @@ export class AgentLoop extends EventEmitter {
             toolOutput?.path
           ) {
             modifiedFiles.add(toolOutput.path);
+            // تسجيل بصمة الملف وبنيته في سجل استمرارية الجلسة فوراً
+            promptBuilder.recordArtifact(
+              sessionId,
+              toolOutput.path,
+              toolArgs.content || toolArgs.patch || ''
+            );
           }
         } catch (toolErr) {
           stepStatus = 'error';
@@ -260,33 +301,51 @@ export class AgentLoop extends EventEmitter {
 
         let verificationNote = '';
         if (stepStatus === 'error' || toolOutput?.exitCode > 0) {
-          const verifyRes = await modelRouter.generate({
-            systemPrompt: AgentPrompts.buildVerificationPrompt({
-              userGoal: userMessage,
-              toolName,
-              toolOutput,
-            }),
-            messages: [{ role: 'user', content: 'Verify tool execution result now.' }],
-            taskType: 'fast',
-            modeOverride,
-            temperature: 0.1,
-            jsonMode: true,
-          });
-          if (verifyRes.json && !verifyRes.json.isHealthy) {
-            verificationNote = `\n[SELF-VERIFICATION DIAGNOSIS]: ${verifyRes.json.diagnosis}. Hint: ${verifyRes.json.nextHint}`;
+          try {
+            const verifyRes = await modelRouter.generate({
+              systemPrompt: AgentPrompts.buildVerificationPrompt({
+                userGoal: userMessage,
+                toolName,
+                toolOutput,
+              }),
+              messages: [{ role: 'user', content: 'Verify tool execution result now.' }],
+              taskType: 'fast',
+              modeOverride,
+              temperature: 0.1,
+              jsonMode: true,
+            });
+            if (verifyRes.json && !verifyRes.json.isHealthy) {
+              verificationNote = `\n[SELF-VERIFICATION DIAGNOSIS]: ${verifyRes.json.diagnosis}. Hint: ${verifyRes.json.nextHint}`;
+            }
+          } catch {
+            // تجاوز خطأ التحقق الذاتي لمتابعة المعالجة في الخطوة التالية
           }
         }
 
         const rawToolJson = JSON.stringify(toolOutput);
         const safeToolPayload =
-          rawToolJson.length > 10_000
-            ? rawToolJson.slice(0, 10_000) + '... [TRUNCATED FOR CONTEXT SAFETY]'
+          rawToolJson.length > 7_000
+            ? rawToolJson.slice(0, 7_000) + '... [TRUNCATED FOR CONTEXT SAFETY]'
             : rawToolJson;
 
-        scratchpadMessages.push({ role: 'assistant', content: JSON.stringify(decision) });
+        const compactDecision =
+          toolArgs.content && toolArgs.content.length > 600
+            ? {
+                ...decision,
+                toolCall: {
+                  ...decision.toolCall,
+                  arguments: {
+                    ...toolArgs,
+                    content: `[FILE CONTENT WRITTEN: ${toolArgs.content.length} chars]`,
+                  },
+                },
+              }
+            : decision;
+
+        scratchpadMessages.push({ role: 'assistant', content: JSON.stringify(compactDecision) });
         scratchpadMessages.push({
           role: 'user',
-          content: `[TOOL RESULT for "${toolName}" (${stepStatus})]:\n${safeToolPayload}${verificationNote}`,
+          content: `[TOOL RESULT for "${toolName}" (${stepStatus})]:\n${safeToolPayload}${verificationNote}\n[TRAILING ANCHOR]: Respond in Arabic (matching user's language) and connect your answer to the ongoing conversation context.`,
         });
       }
 
@@ -313,6 +372,14 @@ export class AgentLoop extends EventEmitter {
         executionSteps,
         modifiedFiles: modifiedFilesList,
         meta: { ...lastMeta, durationMs: totalDuration },
+      });
+
+      // تحديث ملخص الذاكرة الدلالية للجلسة في الخلفية عبر gemini-flash-lite-latest (487ms) بدون تأخير الرد
+      promptBuilder.consolidateSessionInBackground({
+        sessionId,
+        userMessage,
+        assistantResponse: finalAnswer,
+        modelRouter,
       });
 
       return {

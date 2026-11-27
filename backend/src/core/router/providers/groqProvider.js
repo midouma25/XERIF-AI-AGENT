@@ -6,57 +6,36 @@ export class GroqProvider {
   constructor() {
     this.name = 'Groq-Fast-Cloud';
     this.keyPool = new KeyPool('GROQ', config.keys.groq, 60_000);
-    this.cachedModels = null;
+
+    // النماذج المعتمدة من التدقيق الفعلي مع ترتيب الأسرع والأقوى في الكود
+    this.primaryCascade = [
+      'qwen/qwen3.8-27b',
+      'openai/gpt-oss-120b',
+      'openai/gpt-oss-20b',
+    ];
   }
 
   isAvailable() {
     return this.keyPool.hasKeys();
   }
 
-  async getAvailableModels(groqClient) {
-    if (this.cachedModels && this.cachedModels.length > 0) {
-      return this.cachedModels;
+  computeSafeMaxTokens(estimatedInputTokens, requestedMaxTokens) {
+    // التدقيق الميداني أثبت أن سقف الباقة المجانية هو 8,000 TPM
+    const freeTierTpmCap = 7_600;
+    const remainingBudget = freeTierTpmCap - estimatedInputTokens;
+
+    if (remainingBudget < 900) {
+      return null;
     }
 
-    try {
-      const list = await groqClient.models.list();
-      const validIds = (list.data || [])
-        .map((m) => m.id)
-        .filter(
-          (id) =>
-            !id.includes('whisper') &&
-            !id.includes('guard') &&
-            !id.includes('tts') &&
-            !id.includes('orpheus') &&
-            !id.includes('safeguard')
-        );
-
-      if (validIds.length > 0) {
-        const priorityScore = (id) => {
-          if (id.includes('70b')) return 100;
-          if (id.includes('gpt-oss-120b')) return 95;
-          if (id.includes('qwen')) return 90;
-          if (id.includes('llama-4')) return 88;
-          if (id.includes('deepseek')) return 85;
-          if (id.includes('llama')) return 70;
-          return 50;
-        };
-
-        this.cachedModels = validIds.sort((a, b) => priorityScore(b) - priorityScore(a));
-        return this.cachedModels;
-      }
-    } catch (err) {
-      console.warn(`[XERIF-AI GroqProvider] ⚠️ تعذر جلب قائمة نماذج Groq: ${err.message}`);
-    }
-
-    return ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+    return Math.min(requestedMaxTokens, remainingBudget, 5_500);
   }
 
   async generate({
     messages,
     systemPrompt = '',
-    temperature = 0.5,
-    maxTokens = 4096,
+    temperature = 0.35,
+    maxTokens = 5500,
     jsonMode = false,
     preferredModels = null,
   }) {
@@ -64,31 +43,48 @@ export class GroqProvider {
       throw new Error('No Groq API keys configured.');
     }
 
-    const firstKey = this.keyPool.getNextKey();
-    const bootstrapClient = new Groq({ apiKey: firstKey.value });
-    const modelsToTry = preferredModels || (await this.getAvailableModels(bootstrapClient));
-
     const formattedMessages = [];
     if (systemPrompt) {
       formattedMessages.push({ role: 'system', content: systemPrompt });
     }
     formattedMessages.push(...messages);
 
+    const totalChars = formattedMessages.reduce(
+      (sum, m) => sum + (typeof m.content === 'string' ? m.content.length : 0),
+      0
+    );
+    const estimatedInputTokens = Math.ceil(totalChars / 2.5);
+    const safeMaxTokens = this.computeSafeMaxTokens(estimatedInputTokens, maxTokens);
+
+    if (!safeMaxTokens) {
+      throw new Error(
+        `Groq free-tier 8,000 TPM guard: input (~${estimatedInputTokens} tokens) leaves insufficient completion window.`
+      );
+    }
+
+    const modelsToTry = preferredModels || this.primaryCascade;
     let lastError = null;
 
     for (const modelName of modelsToTry) {
       const keyObj = this.keyPool.getNextKey();
-      const groq = new Groq({ apiKey: keyObj.value });
+      const groq = new Groq({
+        apiKey: keyObj.value,
+        timeout: 22_000,
+        maxRetries: 0,
+      });
+
+      const isGptOss = modelName.includes('gpt-oss');
+      const requestPayload = {
+        model: modelName,
+        messages: formattedMessages,
+        temperature,
+        max_tokens: safeMaxTokens,
+        ...(isGptOss ? { reasoning_effort: 'low' } : {}),
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+      };
 
       try {
-        const completion = await groq.chat.completions.create({
-          model: modelName,
-          messages: formattedMessages,
-          temperature,
-          max_tokens: Math.min(maxTokens, 4096),
-          ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-        });
-
+        const completion = await groq.chat.completions.create(requestPayload);
         const text = completion.choices?.[0]?.message?.content;
         if (!text) throw new Error(`Empty response from Groq model ${modelName}`);
 
@@ -100,15 +96,12 @@ export class GroqProvider {
           tier: 'TIER_3_CLOUD_FAST',
         };
       } catch (err) {
-        // إذا فشل التحقق الصارم للـ JSON على خادم Groq، نعيد المحاولة فوراً بدونه ونترك SelfHealingParser يستخلص أول JSON
-        if (jsonMode && String(err.message).includes('json_validate_failed')) {
+        const errMsg = String(err.message || '');
+
+        if (jsonMode && errMsg.includes('json_validate_failed')) {
           try {
-            const retryCompletion = await groq.chat.completions.create({
-              model: modelName,
-              messages: formattedMessages,
-              temperature,
-              max_tokens: maxTokens,
-            });
+            const { response_format, ...fallbackPayload } = requestPayload;
+            const retryCompletion = await groq.chat.completions.create(fallbackPayload);
             const retryText = retryCompletion.choices?.[0]?.message?.content;
             if (retryText) {
               return {
@@ -120,16 +113,16 @@ export class GroqProvider {
               };
             }
           } catch {
-            // الانتقال للموديل التالي
+            // الانتقال للنموذج التالي
           }
         }
 
         lastError = err;
         const status = err?.status || err?.response?.status;
-        if (status === 429 || String(err.message).includes('429')) {
+        if (status === 429 || status === 401 || status === 403 || errMsg.includes('429')) {
           this.keyPool.markRateLimited(keyObj.id);
         }
-        console.warn(`[XERIF-AI GroqProvider] ⚠️ تعذر استخدام ${modelName} (${keyObj.id}): ${err.message}`);
+        console.warn(`[XERIF-AI GroqProvider] ⚠️ تعذر استخدام ${modelName} (${keyObj.id}): ${errMsg}`);
       }
     }
 

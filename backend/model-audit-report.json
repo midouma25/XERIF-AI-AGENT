@@ -1,0 +1,339 @@
+{
+  "generatedAt": "2026-11-27T15:04:30.019Z",
+  "summary": {
+    "geminiCallableCount": 9,
+    "groqCallableCount": 4
+  },
+  "gemini": [
+    {
+      "provider": "Gemini",
+      "model": "gemini-2.5-flash",
+      "status": "❌ متوقف من Google",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-2.5-pro",
+      "status": "❌ متوقف من Google",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemma-4-26b-a4b-it",
+      "status": "✅ متاح (5161ms)",
+      "isCallable": true,
+      "latencyMs": 5161,
+      "inputTokens": 262144,
+      "outputTokens": 32768,
+      "role": "🧠 العمود الفقري لحلقة الوكيل + أكواد + رؤية (Primary Agent)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemma-4-31b-it",
+      "status": "❌ This model is currently experiencing high dem",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 262144,
+      "outputTokens": 32768,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-flash-latest",
+      "status": "❌ This model is currently experiencing high dem",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-flash-lite-latest",
+      "status": "✅ متاح (487ms)",
+      "isCallable": true,
+      "latencyMs": 487,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "⚡ تحقق ذاتي سريع وضغط سياق (Fast Verifier)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-pro-latest",
+      "status": "❌ حصة مجانية = 0",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-2.5-flash-lite",
+      "status": "❌ متوقف من Google",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-3-flash-preview",
+      "status": "✅ متاح (947ms)",
+      "isCallable": true,
+      "latencyMs": 947,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "🧠 العمود الفقري لحلقة الوكيل + أكواد + رؤية (Primary Agent)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-3.1-pro-preview",
+      "status": "❌ حصة مجانية = 0",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-3.1-pro-preview-customtools",
+      "status": "❌ حصة مجانية = 0",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-3.1-flash-lite-preview",
+      "status": "✅ متاح (3863ms)",
+      "isCallable": true,
+      "latencyMs": 3863,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "⚡ تحقق ذاتي سريع وضغط سياق (Fast Verifier)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-3.1-flash-lite",
+      "status": "✅ متاح (1309ms)",
+      "isCallable": true,
+      "latencyMs": 1309,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "⚡ تحقق ذاتي سريع وضغط سياق (Fast Verifier)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-nano-banana-2.1",
+      "status": "❌ حصة مجانية = 0",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 65536,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-3.5-flash",
+      "status": "❌ timeout of 15000ms exceeded",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-3.5-flash-lite",
+      "status": "✅ متاح (693ms)",
+      "isCallable": true,
+      "latencyMs": 693,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "⚡ تحقق ذاتي سريع وضغط سياق (Fast Verifier)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-omni-flash-preview",
+      "status": "❌ حصة مجانية = 0",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 131072,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-omni-1.1-flash",
+      "status": "❌ حصة مجانية = 0",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 131072,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-omni-1.2-flash",
+      "status": "❌ حصة مجانية = 0",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 131072,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-3.5-transcribe",
+      "status": "✅ متاح (455ms)",
+      "isCallable": true,
+      "latencyMs": 455,
+      "inputTokens": 98304,
+      "outputTokens": 32768,
+      "role": "🛠️ مهام عامة"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-3.6-flash",
+      "status": "✅ متاح (1544ms)",
+      "isCallable": true,
+      "latencyMs": 1544,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "🧠 العمود الفقري لحلقة الوكيل + أكواد + رؤية (Primary Agent)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-3.7-flash",
+      "status": "❌ timeout of 15000ms exceeded",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-3.8-flash",
+      "status": "❌ This model is currently experiencing high dem",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-4-argon",
+      "status": "❌ حصة مجانية = 0",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 32768,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-4-carbon",
+      "status": "❌ حصة مجانية = 0",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 32768,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-4-hydrogen",
+      "status": "❌ This model is currently experiencing high dem",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-4-neon",
+      "status": "❌ حصة مجانية = 0",
+      "isCallable": false,
+      "latencyMs": null,
+      "inputTokens": 1048576,
+      "outputTokens": 65536,
+      "role": "❌ غير متاح مجاناً (حصة 0 أو متوقف)"
+    },
+    {
+      "provider": "Gemini",
+      "model": "gemini-robotics-er-2-preview",
+      "status": "✅ متاح (859ms)",
+      "isCallable": true,
+      "latencyMs": 859,
+      "inputTokens": 131072,
+      "outputTokens": 65536,
+      "role": "🛠️ مهام عامة"
+    }
+  ],
+  "groq": [
+    {
+      "provider": "Groq",
+      "model": "openai/gpt-oss-20b",
+      "status": "✅ متاح (361ms)",
+      "isCallable": true,
+      "latencyMs": 361,
+      "contextWindow": 131072,
+      "maxCompletion": 65536,
+      "freeTierTPM": "8000",
+      "freeTierRPM": "1000",
+      "role": "🛠️ مهام مساعدة"
+    },
+    {
+      "provider": "Groq",
+      "model": "allam-2-7b",
+      "status": "✅ متاح (187ms)",
+      "isCallable": true,
+      "latencyMs": 187,
+      "contextWindow": 4096,
+      "maxCompletion": 4096,
+      "freeTierTPM": "6000",
+      "freeTierRPM": "7000",
+      "role": "🛠️ مهام مساعدة"
+    },
+    {
+      "provider": "Groq",
+      "model": "openai/gpt-oss-120b",
+      "status": "✅ متاح (394ms)",
+      "isCallable": true,
+      "latencyMs": 394,
+      "contextWindow": 131072,
+      "maxCompletion": 65536,
+      "freeTierTPM": "8000",
+      "freeTierRPM": "1000",
+      "role": "🧩 استدلال عميق وكتابة أكواد (Reasoning / Code)"
+    },
+    {
+      "provider": "Groq",
+      "model": "qwen/qwen3.8-27b",
+      "status": "✅ متاح (233ms)",
+      "isCallable": true,
+      "latencyMs": 233,
+      "contextWindow": 131072,
+      "maxCompletion": 16384,
+      "freeTierTPM": "8000",
+      "freeTierRPM": "1000",
+      "role": "🧩 استدلال عميق وكتابة أكواد (Reasoning / Code)"
+    }
+  ]
+}
