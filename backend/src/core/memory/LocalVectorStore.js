@@ -141,13 +141,13 @@ export class LocalVectorStore {
     return record;
   }
 
-  async search(query, { topK = 6, minScore = 0.22, sourcePrefix = null, sourceType = 'all' } = {}) {
+ async search(query, { topK = 6, minScore = 0.22, sourcePrefix = null, sourceType = 'all' } = {}) {
     await this.init();
     if (this.documents.length === 0) return [];
 
-    const queryEmbedding = await modelRouter.createEmbedding(query);
+    const queryEmbedding = await modelRouter.createEmbedding(query, 'search_query');
 
-    return this.documents
+    const candidates = this.documents
       .filter((doc) => {
         if (sourcePrefix && !doc.source.startsWith(sourcePrefix)) return false;
         if (sourceType && sourceType !== 'all') {
@@ -176,7 +176,28 @@ export class LocalVectorStore {
       })
       .filter((item) => item.score >= minScore)
       .sort((a, b) => b.score - a.score)
-      .slice(0, topK);
+      .slice(0, Math.max(topK * 2, 10));
+
+    if (candidates.length <= 1) {
+      return candidates.slice(0, topK);
+    }
+
+    try {
+      const reranked = await modelRouter.rerankDocuments(
+        query,
+        candidates.map((c) => c.content),
+        topK
+      );
+      return reranked.map((r) => {
+        const original = candidates[r.index];
+        return {
+          ...original,
+          score: Number((r.relevanceScore * 0.65 + original.score * 0.35).toFixed(4)),
+        };
+      });
+    } catch {
+      return candidates.slice(0, topK);
+    }
   }
 
   getStats() {

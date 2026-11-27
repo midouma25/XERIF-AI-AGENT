@@ -65,6 +65,7 @@ export const config = {
     groq: extractKeyPool('GROQ_API_KEY'),
     openRouter: extractKeyPool('OPENROUTER_API_KEY'),
     zai: extractKeyPool('ZAI_API_KEY'),
+    cohere: extractKeyPool('COHERE_API_KEY'),
   },
   cloudflareAccounts: extractCloudflareAccounts(),
   mongodbUri: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/xerif_ai',

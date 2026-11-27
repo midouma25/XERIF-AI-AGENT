@@ -10,7 +10,7 @@ export class ZaiProvider {
   constructor() {
     this.name = 'Zai-GLM-Cloud';
     this.endpoint = 'https://api.z.ai/api/paas/v4/chat/completions';
-    this.keyPool = new KeyPool('ZAI', config.keys.zai, 60_000);
+    this.keyPool = new KeyPool('ZAI', config.keys.zai, 3_600_000);
   }
 
   isAvailable() {
@@ -98,6 +98,14 @@ export class ZaiProvider {
         if (status === 429 || status === 401 || status === 403) {
           this.keyPool.markRateLimited(keyObj.id);
         }
+        if (apiMsg.includes('Insufficient balance')) {
+       this.keyPool.markRateLimited(keyObj.id);
+       break;
+     }
+     if (apiMsg.includes('Insufficient balance') || apiMsg.includes('resource package')) {
+  this.keyPool.markRateLimited(keyObj.id, 86_400_000, 'NO_BALANCE');
+  break;
+}
         console.warn(`[XERIF-AI ZaiProvider] ⚠️ تعذر استخدام ${modelName} (${keyObj.id}): ${apiMsg}`);
       }
     }

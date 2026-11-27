@@ -1,45 +1,32 @@
-/**
- * مدير تدوير المفاتيح الذكي لـ XERIF-AI AGENT
- * يوزع الطلبات بنظام Round-Robin مع عزل مؤقت (Circuit Breaker) لأي مفتاح يتعرض لـ 429 Rate Limit
- */
 export class KeyPool {
-  constructor(name, keys = [], cooldownMs = 60_000) {
-    this.name = name;
-    this.keys = keys.map((key, index) => ({
-      id: `${name}_KEY_${index + 1}`,
-      value: key,
-      cooldownUntil: 0,
-      usageCount: 0,
-      errorCount: 0,
-    }));
+  constructor(prefix, keys = [], defaultCooldownMs = 60_000) {
+    this.prefix = prefix;
+    this.defaultCooldownMs = defaultCooldownMs;
     this.pointer = 0;
-    this.cooldownMs = cooldownMs;
+    this.keys = (Array.isArray(keys) ? keys : [])
+      .filter((k) => typeof k === 'string' && k.trim().length > 0)
+      .map((value, idx) => ({
+        id: `${prefix}_KEY_${idx + 1}`,
+        value: value.trim(),
+        cooldownUntil: 0,
+        quarantineReason: null,
+        usageCount: 0,
+        errorCount: 0,
+      }));
   }
 
+  /**
+   * يعيد true فقط إذا كان هناك مفتاح واحد على الأقل جاهز للعمل حالياً
+   * مما يجعل ModelRouter يتجاوز المزوّد في 0ms إذا كانت كل مفاتيحه معزولة
+   */
   hasKeys() {
-    return this.keys.length > 0;
-  }
-
-  getStats() {
+    if (this.keys.length === 0) return false;
     const now = Date.now();
-    return {
-      provider: this.name,
-      totalKeys: this.keys.length,
-      availableKeys: this.keys.filter((k) => k.cooldownUntil <= now).length,
-      details: this.keys.map((k) => ({
-        id: k.id,
-        status: k.cooldownUntil <= now ? 'READY' : `COOLDOWN (${Math.ceil((k.cooldownUntil - now) / 1000)}s)`,
-        usageCount: k.usageCount,
-        errorCount: k.errorCount,
-      })),
-    };
+    return this.keys.some((k) => k.cooldownUntil <= now);
   }
 
   getNextKey() {
-    if (!this.hasKeys()) {
-      return null;
-    }
-
+    if (this.keys.length === 0) return null;
     const now = Date.now();
     const total = this.keys.length;
 
@@ -58,12 +45,33 @@ export class KeyPool {
     return earliest;
   }
 
-  markRateLimited(keyId, customCooldownMs = null) {
+  markRateLimited(keyId, customCooldownMs = null, reason = 'RATE_LIMIT') {
     const target = this.keys.find((k) => k.id === keyId);
     if (target) {
+      const duration = customCooldownMs || this.defaultCooldownMs;
       target.errorCount += 1;
-      target.cooldownUntil = Date.now() + (customCooldownMs || this.cooldownMs);
-      console.warn(`[XERIF-AI KeyPool:${this.name}] ⚠️ تم عزل ${keyId} مؤقتاً بسبب ضغط الطلبات.`);
+      target.cooldownUntil = Date.now() + duration;
+      target.quarantineReason = reason;
+      const label = duration >= 3_600_000 ? `${Math.round(duration / 3_600_000)}h` : `${Math.round(duration / 1000)}s`;
+      console.warn(`[XERIF-AI KeyPool:${this.prefix}] ⚠️ تم عزل ${keyId} لمدة ${label} (${reason}).`);
     }
+  }
+
+  getStats() {
+    const now = Date.now();
+    return {
+      provider: this.prefix,
+      totalKeys: this.keys.length,
+      availableKeys: this.keys.filter((k) => k.cooldownUntil <= now).length,
+      details: this.keys.map((k) => ({
+        id: k.id,
+        status:
+          k.cooldownUntil <= now
+            ? 'READY'
+            : `${k.quarantineReason || 'COOLDOWN'} (${Math.ceil((k.cooldownUntil - now) / 1000)}s)`,
+        usageCount: k.usageCount,
+        errorCount: k.errorCount,
+      })),
+    };
   }
 }

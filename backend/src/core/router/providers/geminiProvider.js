@@ -7,12 +7,11 @@ export class GeminiProvider {
     this.name = 'Google-Gemini-Cloud';
     this.keyPool = new KeyPool('GEMINI', config.keys.gemini, 65_000);
 
-    // النماذج المعتمدة بناءً على التدقيق الميداني الفعلي لحصة الباقة المجانية
     this.primaryCascade = [
       'gemini-3.6-flash',
       'gemini-3-flash-preview',
-      'gemma-4-26b-a4b-it',
       'gemini-3.1-flash-lite',
+      'gemma-4-26b-a4b-it',
     ];
 
     this.fastCascade = [
@@ -21,7 +20,6 @@ export class GeminiProvider {
       'gemini-3.1-flash-lite',
     ];
 
-    // النماذج المتوقفة أو ذات الحصة المجانية الصفرية لاستبعادها فوراً
     this.blockedModels = new Set([
       'gemini-2.5-flash',
       'gemini-2.5-pro',
@@ -49,7 +47,7 @@ export class GeminiProvider {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${keyValue}`;
     return axios.post(url, payload, {
       headers: { 'Content-Type': 'application/json' },
-      timeout: 28_000,
+      timeout: 16_000,
     });
   }
 
@@ -77,9 +75,8 @@ export class GeminiProvider {
       const supportsThinking =
         !isGemma && (modelName.includes('3.6') || modelName.includes('3-flash'));
 
-      // تدوير المفاتيح الخمسة على النموذج الأساسي لتعظيم الحصة المجانية في الدقيقة
-      const keyAttempts =
-        modelName === modelsToTry[0] ? Math.min(totalKeys, 3) : Math.min(totalKeys, 2);
+      // محاولتان كحد أقصى لكل نموذج لتجنب الانتظار المتكرر عند ذروة الضغط
+      const keyAttempts = Math.min(totalKeys, 2);
 
       for (let attempt = 0; attempt < keyAttempts; attempt++) {
         const keyObj = this.keyPool.getNextKey();
@@ -107,6 +104,9 @@ export class GeminiProvider {
           }
         }
 
+        // تعطيل التفكير الطويل في وضع JSON أو المهام السريعة لمنع Empty response
+        const thinkingBudget = jsonMode || taskType === 'fast' ? 0 : 256;
+
         const buildPayload = (enableThinking) => ({
           contents: [{ role: 'user', parts }],
           ...(!isGemma && systemPrompt
@@ -114,11 +114,9 @@ export class GeminiProvider {
             : {}),
           generationConfig: {
             temperature,
-            maxOutputTokens: maxTokens,
+            maxOutputTokens: Math.max(maxTokens, 1024),
             ...(jsonMode && !isGemma ? { responseMimeType: 'application/json' } : {}),
-            ...(enableThinking
-              ? { thinkingConfig: { thinkingBudget: taskType === 'fast' ? 0 : 512 } }
-              : {}),
+            ...(enableThinking ? { thinkingConfig: { thinkingBudget } } : {}),
           },
         });
 
@@ -132,7 +130,6 @@ export class GeminiProvider {
             });
           } catch (firstErr) {
             const firstMsg = String(firstErr?.response?.data?.error?.message || '');
-            // معالجة ذاتية فورية إذا رفض النموذج thinkingConfig
             if (supportsThinking && firstMsg.includes('thinking')) {
               response = await this.sendGenerateRequest({
                 modelName,

@@ -1,87 +1,201 @@
+/**
+ * XERIF-AI Self-Healing Parser (Silicon Valley Production Edition)
+ * يعالج: كتل التفكير، JSON المقطوع، مسارات ويندوز غير المهربة، وترويسات النصوص المضللة
+ */
 export class SelfHealingParser {
+  /**
+   * إزالة وسوم التفكير الداخلي (<think>...</think>) من نماذج الاستدلال
+   */
   static stripThinkingBlocks(rawText) {
     if (!rawText || typeof rawText !== 'string') return '';
-    return rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    let cleaned = rawText
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
+      .trim();
+
+    // في حال انقطع النموذج داخل وسم <think> مفتوح قبل الإغلاق، نقتطع ما قبله إذا وُجد كائن JSON
+    if (/^<think>/i.test(cleaned)) {
+      const jsonStart = cleaned.indexOf('{');
+      if (jsonStart !== -1) {
+        cleaned = cleaned.slice(jsonStart);
+      }
+    }
+
+    return cleaned.trim();
   }
 
-  static parseJSON(rawText, requiredKeys = []) {
-    const cleaned = this.stripThinkingBlocks(rawText);
-    if (!cleaned) {
-      throw new Error('Empty response received from model.');
+  /**
+   * تحديد نقطة البداية الحقيقية لـ JSON وتجاهل الترويسات غير الصالحة مثل [ Requests ]
+   */
+  static findJsonStartIndex(text) {
+    const objectStart = text.indexOf('{');
+    let searchFrom = 0;
+
+    while (searchFrom < text.length) {
+      const arrayStart = text.indexOf('[', searchFrom);
+      if (arrayStart === -1) break;
+
+      // إذا كان الكائن '{' يسبق المصفوفة '[' فالأولوية للكائن
+      if (objectStart !== -1 && objectStart < arrayStart) {
+        return objectStart;
+      }
+
+      // التحقق من أن '[' بداية مصفوفة JSON حقيقية وليست ترويسة نصية مثل [ Requests ]
+      const afterBracket = text.slice(arrayStart + 1).trimStart();
+      if (/^[\{\[\"\d\-tfn\]]/.test(afterBracket)) {
+        return arrayStart;
+      }
+
+      searchFrom = arrayStart + 1;
     }
 
-    let withoutFences = cleaned;
-    const fencedMatch = cleaned.match(/```[a-zA-Z0-9_-]*\s*([\s\S]*?)\s*```/);
-    if (fencedMatch && fencedMatch[1]) {
-      withoutFences = fencedMatch[1].trim();
-    }
+    return objectStart;
+  }
 
-    let candidate = withoutFences;
-    const objectStart = withoutFences.indexOf('{');
-    const arrayStart = withoutFences.indexOf('[');
-    let startIdx = -1;
-    let openChar = '{';
-    let closeChar = '}';
+  /**
+   * آلة حالة لإصلاح JSON المقطوع، مسارات ويندوز، والأسطر الجديدة غير المهربة داخل السلاسل
+   */
+  static repairJsonStateMachine(rawCandidate) {
+    // إصلاح شذوذ التنسيق الشائع في النماذج مثل "key",":", ""
+    const preNormalized = rawCandidate.replace(/"\s*,\s*":"\s*,\s*/g, '": ');
 
-    if (objectStart !== -1 && (arrayStart === -1 || objectStart < arrayStart)) {
-      startIdx = objectStart;
-    } else if (arrayStart !== -1) {
-      startIdx = arrayStart;
-      openChar = '[';
-      closeChar = ']';
-    }
+    let result = '';
+    const stack = [];
+    let inString = false;
+    let escaped = false;
 
-    if (startIdx !== -1) {
-      let depth = 0;
-      let inString = false;
-      let escapeNext = false;
+    for (let i = 0; i < preNormalized.length; i++) {
+      const ch = preNormalized[i];
 
-      for (let i = startIdx; i < withoutFences.length; i++) {
-        const ch = withoutFences[i];
-        if (escapeNext) {
-          escapeNext = false;
+      if (inString) {
+        if (escaped) {
+          const isValidUnicode = ch === 'u' && /^[0-9a-fA-F]{4}$/.test(preNormalized.slice(i + 1, i + 5));
+          if ('"\\/bfnrt'.includes(ch) || isValidUnicode) {
+            result += ch;
+          } else {
+            // تصحيح مسارات ويندوز مثل E:\XERIF أو \workspace تلقائياً
+            result += '\\' + ch;
+          }
+          escaped = false;
           continue;
         }
+
         if (ch === '\\') {
-          escapeNext = true;
+          result += ch;
+          escaped = true;
           continue;
         }
+
         if (ch === '"') {
-          inString = !inString;
+          inString = false;
+          result += ch;
           continue;
         }
-        if (!inString) {
-          if (ch === openChar) depth++;
-          else if (ch === closeChar) {
-            depth--;
-            if (depth === 0) {
-              candidate = withoutFences.slice(startIdx, i + 1);
-              break;
+
+        // تهريب محارف التحكم والأسطر الجديدة الخام داخل النصوص
+        if (ch === '\n') {
+          result += '\\n';
+          continue;
+        }
+        if (ch === '\r') {
+          result += '\\r';
+          continue;
+        }
+        if (ch === '\t') {
+          result += '\\t';
+          continue;
+        }
+        if (ch.charCodeAt(0) < 0x20) {
+          result += ' ';
+          continue;
+        }
+
+        result += ch;
+      } else {
+        if (ch === '"') {
+          inString = true;
+          result += ch;
+        } else if (ch === '{' || ch === '[') {
+          stack.push(ch);
+          result += ch;
+        } else if (ch === '}' || ch === ']') {
+          const expectedOpen = ch === '}' ? '{' : '[';
+          if (stack.length > 0 && stack[stack.length - 1] === expectedOpen) {
+            // إزالة الفاصلة الزائدة قبل الإغلاق إن وُجدت
+            result = result.replace(/,\s*$/, '');
+            stack.pop();
+            result += ch;
+
+            // التوقف فور اكتمال الكائن الجذري لتجاهل أي نص إضافي بعد JSON
+            if (stack.length === 0) {
+              return result;
             }
           }
+        } else {
+          result += ch;
         }
       }
     }
 
-    // إصلاح أخطاء شائعة في JSON النماذج مثل "key",":", "" أو الفواصل الزائدة
-    let healedJsonString = candidate
-      .replace(/"\s*,\s*":"\s*,\s*/g, '": ')
-      .replace(/,\s*([}\]])/g, '$1')
-      .replace(/[\u0000-\u0019]+/g, ' ');
-
-    // إغلاق الأقواس المفتوحة إذا انقطع رد النموذج في النهاية
-    const openBraces = (healedJsonString.match(/\{/g) || []).length;
-    const closeBraces = (healedJsonString.match(/\}/g) || []).length;
-    if (openBraces > closeBraces) {
-      healedJsonString += '}'.repeat(openBraces - closeBraces);
-    }
-    const openBrackets = (healedJsonString.match(/\[/g) || []).length;
-    const closeBrackets = (healedJsonString.match(/\]/g) || []).length;
-    if (openBrackets > closeBrackets) {
-      healedJsonString += ']'.repeat(openBrackets - closeBrackets);
+    // --- مرحلة الإنقاذ إذا انقطع رد النموذج في المنتصف (Truncated Response) ---
+    if (escaped) {
+      result = result.slice(0, -1);
     }
 
-    let parsed = JSON.parse(healedJsonString);
+    if (inString) {
+      result += '"';
+    }
+
+    // إزالة أي مفتاح ناقص أو فاصلة معلقة في نهاية النص المقطوع
+    result = result
+      .replace(/,\s*"[^"]*"\s*:\s*$/, '')
+      .replace(/,\s*"[^"]*"\s*$/, '')
+      .replace(/,\s*$/, '');
+
+    // إغلاق جميع الأقواس المفتوحة بالترتيب العكسي
+    while (stack.length > 0) {
+      const open = stack.pop();
+      result += open === '{' ? '}' : ']';
+    }
+
+    return result;
+  }
+
+  /**
+   * تحليل وإصلاح JSON مع التحقق من المفاتيح الإلزامية
+   */
+  static parseJSON(rawText, requiredKeys = []) {
+    const cleaned = this.stripThinkingBlocks(rawText);
+    if (!cleaned) {
+      const err = new Error('Empty response received from model.');
+      err.isFormatError = true;
+      throw err;
+    }
+
+    let withoutFences = cleaned;
+    const fencedMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)(?:```|$)/i);
+    if (fencedMatch && fencedMatch[1] && (fencedMatch[1].trim().startsWith('{') || fencedMatch[1].trim().startsWith('['))) {
+      withoutFences = fencedMatch[1].trim();
+    }
+
+    const startIdx = this.findJsonStartIndex(withoutFences);
+    if (startIdx === -1) {
+      const err = new Error(`No valid JSON structure found in response: "${withoutFences.slice(0, 45)}..."`);
+      err.isFormatError = true;
+      throw err;
+    }
+
+    const candidate = withoutFences.slice(startIdx);
+    const healedJsonString = this.repairJsonStateMachine(candidate);
+
+    let parsed;
+    try {
+      parsed = JSON.parse(healedJsonString);
+    } catch (jsonErr) {
+      const err = new Error(`Unrecoverable JSON syntax: ${jsonErr.message}`);
+      err.isFormatError = true;
+      throw err;
+    }
 
     // فك التغليف التلقائي إذا أعاد النموذج مصفوفة تحتوي على كائن قرار واحد
     if (Array.isArray(parsed) && parsed.length === 1 && typeof parsed[0] === 'object' && parsed[0] !== null) {
@@ -89,9 +203,11 @@ export class SelfHealingParser {
     }
 
     if (requiredKeys.length > 0 && typeof parsed === 'object' && parsed !== null) {
-      const missing = requiredKeys.filter((key) => !(key in parsed));
+      const missing = requiredKeys.filter((key) => !(key in parsed) || parsed[key] === undefined);
       if (missing.length > 0) {
-        throw new Error(`JSON missing required keys: ${missing.join(', ')}`);
+        const err = new Error(`JSON missing required keys: ${missing.join(', ')}`);
+        err.isFormatError = true;
+        throw err;
       }
     }
 
@@ -103,9 +219,15 @@ export class SelfHealingParser {
    */
   static extractReadableFallback(rawText) {
     const cleaned = this.stripThinkingBlocks(rawText);
-    const finalMatch = cleaned.match(/"finalResponse"\s*:\s*"([\s\S]*?)(?:"\s*\}|"$)/);
+    const finalMatch = cleaned.match(/"finalResponse"\s*:\s*"((?:[^"\\]|\\.)*)(?:"|$)/);
     if (finalMatch && finalMatch[1]?.trim()) {
-      return finalMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim();
+      return finalMatch[1]
+        .replace(/\\n/g, '\n')
+        .replace(/\\r/g, '')
+        .replace(/\\t/g, '\t')
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, '\\')
+        .trim();
     }
     if (cleaned.trim().startsWith('{') || cleaned.trim().startsWith('[')) {
       return '⚠️ تعذر تحليل استجابة النموذج المهيكلة لهذه الخطوة. يرجى إعادة المحاولة أو التبديل إلى الوضع السحابي.';
@@ -113,6 +235,9 @@ export class SelfHealingParser {
     return cleaned;
   }
 
+  /**
+   * استخراج كتل الأكواد البرمجية لعرضها في استوديو الأكواد
+   */
   static extractCodeBlocks(rawText) {
     const cleaned = this.stripThinkingBlocks(rawText);
     const blocks = [];

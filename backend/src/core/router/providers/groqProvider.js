@@ -7,11 +7,12 @@ export class GroqProvider {
     this.name = 'Groq-Fast-Cloud';
     this.keyPool = new KeyPool('GROQ', config.keys.groq, 60_000);
 
-    // النماذج المعتمدة من التدقيق الفعلي مع ترتيب الأسرع والأقوى في الكود
+    // ترتيب النماذج حسب أعلى سقف OTPM وأسرع زمن استجابة على الباقة المجانية
     this.primaryCascade = [
+      'llama-3.3-70b-versatile',
+      'meta-llama/llama-4-scout-17b-16e-instruct',
+      'llama-3.1-8b-instant',
       'qwen/qwen3.8-27b',
-      'openai/gpt-oss-120b',
-      'openai/gpt-oss-20b',
     ];
   }
 
@@ -19,23 +20,27 @@ export class GroqProvider {
     return this.keyPool.hasKeys();
   }
 
-  computeSafeMaxTokens(estimatedInputTokens, requestedMaxTokens) {
-    // التدقيق الميداني أثبت أن سقف الباقة المجانية هو 8,000 TPM
+  computeSafeMaxTokens(modelName, estimatedInputTokens, requestedMaxTokens) {
+    // نموذج qwen3.8-27b مقيد بـ 1000 OTPM على الباقة المجانية في Groq
+    if (modelName.includes('qwen3.8')) {
+      return Math.min(requestedMaxTokens, 900);
+    }
+
     const freeTierTpmCap = 7_600;
     const remainingBudget = freeTierTpmCap - estimatedInputTokens;
 
-    if (remainingBudget < 900) {
+    if (remainingBudget < 800) {
       return null;
     }
 
-    return Math.min(requestedMaxTokens, remainingBudget, 5_500);
+    return Math.min(requestedMaxTokens, remainingBudget, 4_096);
   }
 
   async generate({
     messages,
     systemPrompt = '',
     temperature = 0.35,
-    maxTokens = 5500,
+    maxTokens = 4096,
     jsonMode = false,
     preferredModels = null,
   }) {
@@ -54,32 +59,28 @@ export class GroqProvider {
       0
     );
     const estimatedInputTokens = Math.ceil(totalChars / 2.5);
-    const safeMaxTokens = this.computeSafeMaxTokens(estimatedInputTokens, maxTokens);
-
-    if (!safeMaxTokens) {
-      throw new Error(
-        `Groq free-tier 8,000 TPM guard: input (~${estimatedInputTokens} tokens) leaves insufficient completion window.`
-      );
-    }
 
     const modelsToTry = preferredModels || this.primaryCascade;
     let lastError = null;
 
     for (const modelName of modelsToTry) {
+      const safeMaxTokens = this.computeSafeMaxTokens(modelName, estimatedInputTokens, maxTokens);
+      if (!safeMaxTokens) {
+        continue;
+      }
+
       const keyObj = this.keyPool.getNextKey();
       const groq = new Groq({
         apiKey: keyObj.value,
-        timeout: 22_000,
+        timeout: 16_000,
         maxRetries: 0,
       });
 
-      const isGptOss = modelName.includes('gpt-oss');
       const requestPayload = {
         model: modelName,
         messages: formattedMessages,
         temperature,
         max_tokens: safeMaxTokens,
-        ...(isGptOss ? { reasoning_effort: 'low' } : {}),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
       };
 
@@ -119,13 +120,16 @@ export class GroqProvider {
 
         lastError = err;
         const status = err?.status || err?.response?.status;
-        if (status === 429 || status === 401 || status === 403 || errMsg.includes('429')) {
+        const isModelCapOnly = errMsg.includes('output tokens per minute (OTPM)');
+
+        // لا نعزل المفتاح بالكامل إذا كان الرفض بسبب حد OTPM الخاص بنموذج واحد فقط
+        if (!isModelCapOnly && (status === 429 || status === 401 || status === 403 || errMsg.includes('429'))) {
           this.keyPool.markRateLimited(keyObj.id);
         }
         console.warn(`[XERIF-AI GroqProvider] ⚠️ تعذر استخدام ${modelName} (${keyObj.id}): ${errMsg}`);
       }
     }
 
-    throw new Error(`All Groq models failed. Last error: ${lastError?.message}`);
+    throw new Error(`All Groq models failed. Last error: ${lastError?.message || 'Token budget exceeded'}`);
   }
 }

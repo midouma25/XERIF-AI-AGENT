@@ -47,10 +47,12 @@ export default function Sidebar({
 
   if (!isOpen) return null;
 
-  const ollamaOnline = health?.router?.tier1_local?.online;
+const ollamaOnline = health?.router?.tier1_local?.online;
   const geminiKeys = health?.router?.tier2_heavyCloud?.totalKeys || 0;
   const groqKeys = health?.router?.tier3a_fastCloud?.totalKeys || 0;
   const openRouterKeys = health?.router?.tier3b_backupCloud?.totalKeys || 0;
+  const cloudflareAccs = health?.router?.tier3d_cloudflareCloud?.totalKeys || 0;
+  const cohereKeys = health?.router?.tier4_semanticMemory?.totalKeys || 0;
   const vectorChunks = health?.vectorStore?.totalChunks || 0;
 
   const filtered = conversations.filter((c) => {
@@ -318,10 +320,10 @@ export default function Sidebar({
         </div>
       </div>
 
-      {/* بطاقة حالة الطبقات الثلاث + زر الإعدادات ومفاتيح API */}
+{/* بطاقة حالة الطبقات الهجينة + زر الإعدادات ومفاتيح API */}
       <div className="p-3 m-3 rounded-xl bg-obsidian-950 border border-obsidian-700/70 space-y-2 text-xs">
         <div className="font-semibold text-slate-300 flex items-center justify-between">
-          <span>حالة الطبقات الثلاث</span>
+          <span>حالة البنية الهجينة</span>
           <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
             {vectorChunks} متجه
           </span>
@@ -338,10 +340,10 @@ export default function Sidebar({
 
         <div className="flex items-center justify-between text-slate-400">
           <span className="flex items-center gap-1.5">
-            <Cloud className="w-3.5 h-3.5 text-blue-400" /> Cloud Key Pool
+            <Cloud className="w-3.5 h-3.5 text-blue-400" /> Cloud Pool
           </span>
-          <span className="text-slate-200 font-mono" dir="ltr">
-            {geminiKeys}G / {groqKeys}Q / {openRouterKeys}R
+          <span className="text-slate-200 font-mono text-[11px]" dir="ltr">
+            {geminiKeys}G·{groqKeys}Q·{cloudflareAccs}CF·{openRouterKeys}R·{cohereKeys}CH
           </span>
         </div>
 

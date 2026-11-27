@@ -53,6 +53,36 @@ export class AgentLoop extends EventEmitter {
     return normalized;
   }
 
+  /**
+   * اكتشاف طلبات المراجعة والتحليل المباشر التي لا تحتاج أدوات نظام الملفات أو الطرفية
+   */
+  isDirectReviewOrConsultation(userMessage = '') {
+    const msg = String(userMessage).trim();
+    const isReviewIntent =
+      /^(قم\s*ب?مراجعة|راجع|استخرج\s*الثغرات|حلل\s*هذا\s*الكود|قيّم|تقييم\s*شامل|review\s+this|audit\s+this|find\s+bugs)/i.test(
+        msg
+      ) ||
+      /(مراجعة\s+هذا\s+الكود|استخراج\s+الثغرات|تقييم\s+شامل\s+للنتائج)/i.test(msg);
+
+    const requiresWorkspaceAction =
+      /(أنشئ\s*ملف|اكتب\s*ملف|عدّل\s*الملف|احفظ|شغّل|نفّذ|ابحث\s*في\s*الويب|ذاكرتك|create\s+file|write_file|save\s+to|run\s+command|http:\/\/|https:\/\/)/i.test(
+        msg
+      );
+
+    return isReviewIntent && !requiresWorkspaceAction;
+  }
+
+  /**
+   * استخراج محتوى الملف المرفق بوسم <XERIF_FILE_CONTENT> خارج غلاف JSON
+   */
+  extractHybridFileContent(rawText = '') {
+    const match = String(rawText).match(/<XERIF_FILE_CONTENT>\s*([\s\S]*?)(?:<\/XERIF_FILE_CONTENT>|$)/i);
+    if (match && match[1]) {
+      return match[1].replace(/^\n+|\n+$/g, '');
+    }
+    return null;
+  }
+
   async run({
     sessionId = 'default-session',
     userMessage,
@@ -93,6 +123,75 @@ export class AgentLoop extends EventEmitter {
           ? `${augmented.contextBlock.slice(0, 3000)}\n... [TRUNCATED]`
           : augmented.contextBlock;
 
+      // =====================================================================
+      // المسار السريع المباشر للمراجعة والتحليل (بدون قيود JSON ReAct المرهقة)
+      // =====================================================================
+      if (this.isDirectReviewOrConsultation(userMessage)) {
+        this.emitStep(runId, 'thinking', {
+          step: 1,
+          message: 'تفعيل وضع التدقيق والتحليل المعماري المباشر...',
+        });
+
+        const auditSystemPrompt = promptBuilder.buildSystemPrompt({
+          basePrompt: AgentPrompts.buildCodeReviewPrompt({ augmentedContext: safeContextBlock }),
+          sessionId,
+          userMessage,
+          modeOverride,
+        });
+
+        const directResult = await modelRouter.generate({
+          systemPrompt: auditSystemPrompt,
+          messages: [
+            ...promptBuilder.buildWindowedMessages(augmented.recentMessages, 3600),
+            { role: 'user', content: userMessage },
+          ],
+          taskType: 'reasoning',
+          modeOverride,
+          temperature: 0.25,
+          maxTokens: 8192,
+          jsonMode: false,
+          images,
+        });
+
+        const finalAnswer = directResult.text;
+        const totalDuration = Date.now() - startTime;
+
+        await memoryManager.appendMessage(sessionId, {
+          role: 'assistant',
+          content: finalAnswer,
+          executionSteps: [],
+          meta: { ...directResult.meta, durationMs: totalDuration },
+        });
+
+        this.emitStep(runId, 'done', {
+          sessionId,
+          response: finalAnswer,
+          executionSteps: [],
+          modifiedFiles: [],
+          meta: { ...directResult.meta, durationMs: totalDuration },
+        });
+
+        promptBuilder.consolidateSessionInBackground({
+          sessionId,
+          userMessage,
+          assistantResponse: finalAnswer,
+          modelRouter,
+        });
+
+        return {
+          success: true,
+          status: 'completed',
+          sessionId,
+          response: finalAnswer,
+          executionSteps: [],
+          modifiedFiles: [],
+          meta: { ...directResult.meta, durationMs: totalDuration },
+        };
+      }
+
+      // =====================================================================
+      // حلقة التنفيذ المستقلة (Autonomous ReAct Loop + Hybrid File Protocol)
+      // =====================================================================
       const baseSystemPrompt = AgentPrompts.buildDecisionPrompt({
         toolsSchema: toolRegistry.getToolsPromptSchema(),
         augmentedContext: safeContextBlock,
@@ -132,7 +231,7 @@ export class AgentLoop extends EventEmitter {
           messages: scratchpadMessages,
           taskType,
           modeOverride,
-          temperature: 0.35,
+          temperature: 0.3,
           maxTokens: 12288,
           jsonMode: true,
           requiredJsonKeys: ['thought', 'action'],
@@ -165,7 +264,16 @@ export class AgentLoop extends EventEmitter {
         }
 
         const toolName = decision.toolCall.name;
-        const toolArgs = decision.toolCall.arguments || {};
+        const toolArgs = { ...(decision.toolCall.arguments || {}) };
+
+        // حقن محتوى الملف الخام من وسم <XERIF_FILE_CONTENT> إن وُجد
+        if (toolName === 'fs_manager' && toolArgs.operation === 'write_file' && !toolArgs.content) {
+          const hybridContent = this.extractHybridFileContent(decisionResult.text);
+          if (hybridContent !== null) {
+            toolArgs.content = hybridContent;
+          }
+        }
+
         const tool = toolRegistry.getTool(toolName);
 
         if (!tool) {
@@ -267,11 +375,10 @@ export class AgentLoop extends EventEmitter {
             toolOutput?.path
           ) {
             modifiedFiles.add(toolOutput.path);
-            // تسجيل بصمة الملف وبنيته في سجل استمرارية الجلسة فوراً
             promptBuilder.recordArtifact(
               sessionId,
               toolOutput.path,
-              toolArgs.content || toolArgs.patch || ''
+              toolArgs.content || toolArgs.replaceBlock || ''
             );
           }
         } catch (toolErr) {
@@ -318,7 +425,7 @@ export class AgentLoop extends EventEmitter {
               verificationNote = `\n[SELF-VERIFICATION DIAGNOSIS]: ${verifyRes.json.diagnosis}. Hint: ${verifyRes.json.nextHint}`;
             }
           } catch {
-            // تجاوز خطأ التحقق الذاتي لمتابعة المعالجة في الخطوة التالية
+            // متابعة المعالجة
           }
         }
 
@@ -374,7 +481,6 @@ export class AgentLoop extends EventEmitter {
         meta: { ...lastMeta, durationMs: totalDuration },
       });
 
-      // تحديث ملخص الذاكرة الدلالية للجلسة في الخلفية عبر gemini-flash-lite-latest (487ms) بدون تأخير الرد
       promptBuilder.consolidateSessionInBackground({
         sessionId,
         userMessage,
