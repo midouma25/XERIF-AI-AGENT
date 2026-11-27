@@ -13,6 +13,7 @@ export class GeminiProvider {
       'gemini-omni-flash-preview',
       'gemini-omni-1.2-flash',
       'gemini-pro-latest',
+      'gemini-2.5-flash',
     ];
     this.discoveredModels = null;
   }
@@ -39,6 +40,7 @@ export class GeminiProvider {
             !name.includes('embedding') &&
             !name.includes('tts') &&
             !name.includes('image') &&
+            !name.includes('lite') &&
             !name.includes('3.1-pro')
         );
 

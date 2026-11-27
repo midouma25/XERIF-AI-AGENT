@@ -1,23 +1,11 @@
-import { exec } from 'node:child_process';
-import { promisify } from 'node:util';
 import { modelRouter } from '../core/router/ModelRouter.js';
-
-const execAsync = promisify(exec);
-
-const BLOCKED_COMMAND_PATTERNS = [
-  /format\s+[a-z]:/i,
-  /rm\s+-rf\s+\//i,
-  /del\s+\/s\s+\/q\s+c:\\/i,
-  /rd\s+\/s\s+\/q\s+c:\\/i,
-  /shutdown\s+/i,
-  /reg\s+delete/i,
-];
+import { CommandSandbox } from '../utils/CommandSandbox.js';
 
 export const terminalExecutorTool = {
   name: 'terminal_executor',
   description:
-    'Execute shell commands (PowerShell, Node.js, Python, npm, git) in a specified working directory. Captures stdout, stderr, exitCode, and automatically diagnoses errors for self-debugging loops.',
-  riskLevel: 'destructive', // محمي بنظام الموافقة Human-in-the-Loop إلا إذا فعّلت autoApproveDestructive
+    'Execute shell commands (PowerShell, Node.js, Python, npm, git) inside CommandSandbox with path protection and strict timeout. Captures stdout, stderr, exitCode, and diagnoses errors automatically.',
+  riskLevel: 'destructive',
   parameters: {
     type: 'object',
     properties: {
@@ -31,46 +19,36 @@ export const terminalExecutorTool = {
       },
       timeoutMs: {
         type: 'number',
-        description: 'Execution timeout in milliseconds (default 45000)',
+        description: 'Execution timeout in milliseconds (default 30000)',
       },
     },
     required: ['command'],
   },
 
   async execute(args, context = {}) {
-    const { command, cwd, timeoutMs = 45_000 } = args;
+    const { command, cwd, timeoutMs = 30_000 } = args;
     const workingDir = cwd || context.workspacePath || process.cwd();
 
-    for (const pattern of BLOCKED_COMMAND_PATTERNS) {
-      if (pattern.test(command)) {
-        throw new Error(`Security Guard: Command "${command}" matches a destructive OS-level pattern and was blocked.`);
-      }
-    }
-
-    const startTime = Date.now();
     try {
-      const { stdout, stderr } = await execAsync(command, {
+      const result = await CommandSandbox.execute(command, {
         cwd: workingDir,
-        shell: 'powershell.exe',
-        timeout: timeoutMs,
-        maxBuffer: 1024 * 1024 * 5, // 5MB
+        timeoutMs,
       });
 
       return {
         success: true,
         exitCode: 0,
-        command,
-        cwd: workingDir,
-        durationMs: Date.now() - startTime,
-        stdout: (stdout || '').trim().slice(0, 6000),
-        stderr: (stderr || '').trim().slice(0, 2000),
+        command: result.sanitizedCommand,
+        cwd: result.cwd,
+        durationMs: result.durationMs,
+        stdout: result.stdout.slice(0, 6000),
+        stderr: result.stderr.slice(0, 2000),
       };
     } catch (err) {
       const stdout = (err.stdout || '').trim().slice(0, 3000);
       const stderr = (err.stderr || err.message || '').trim().slice(0, 4000);
       const exitCode = typeof err.code === 'number' ? err.code : 1;
 
-      // حلقة التشخيص الذاتي التلقائية (Auto-Debug Diagnosis)
       let autoDebug = null;
       try {
         const diagRes = await modelRouter.generate({
@@ -88,7 +66,7 @@ export const terminalExecutorTool = {
         });
         autoDebug = diagRes.json;
       } catch {
-        autoDebug = { rootCause: 'Command failed with non-zero exit code.', fixStrategy: 'Inspect stderr manually.' };
+        autoDebug = { rootCause: 'Command failed inside sandbox.', fixStrategy: 'Inspect stderr details.' };
       }
 
       return {
@@ -96,7 +74,6 @@ export const terminalExecutorTool = {
         exitCode,
         command,
         cwd: workingDir,
-        durationMs: Date.now() - startTime,
         stdout,
         stderr,
         autoDebug,

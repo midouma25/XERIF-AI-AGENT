@@ -85,7 +85,7 @@ export class GroqProvider {
           model: modelName,
           messages: formattedMessages,
           temperature,
-          max_tokens: maxTokens,
+          max_tokens: Math.min(maxTokens, 4096),
           ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         });
 

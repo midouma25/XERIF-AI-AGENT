@@ -27,6 +27,60 @@ export async function fetchConversationById(sessionId) {
   return res.json();
 }
 
+export async function updateConversationMeta(sessionId, payload) {
+  const res = await fetch(`${API_BASE}/api/agent/conversations/${encodeURIComponent(sessionId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+export async function deleteConversationById(sessionId) {
+  const res = await fetch(`${API_BASE}/api/agent/conversations/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+  });
+  return res.json();
+}
+
+export async function exportConversationFile(sessionId, format = 'md') {
+  const res = await fetch(
+    `${API_BASE}/api/agent/conversations/${encodeURIComponent(sessionId)}/export?format=${format}`,
+    { cache: 'no-store' }
+  );
+  return res.json();
+}
+
+export async function truncateConversation(sessionId, fromIndex) {
+  const res = await fetch(
+    `${API_BASE}/api/agent/conversations/${encodeURIComponent(sessionId)}/truncate`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fromIndex }),
+    }
+  );
+  return res.json();
+}
+
+export async function stopAgentExecution(sessionId) {
+  const res = await fetch(`${API_BASE}/api/agent/stop`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId }),
+  });
+  return res.json();
+}
+
+export async function enhanceUserPrompt(draft) {
+  const res = await fetch(`${API_BASE}/api/agent/prompt-enhance`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ draft }),
+  });
+  return res.json();
+}
+
 export async function approveAgentAction(approvalId, approved) {
   const res = await fetch(`${API_BASE}/api/agent/approve`, {
     method: 'POST',
@@ -36,14 +90,12 @@ export async function approveAgentAction(approvalId, approved) {
   return res.json();
 }
 
-/**
- * إرسال رسالة واستقبال خطوات التفكير والأدوات لحظة بلحظة عبر Server-Sent Events (SSE)
- */
-export async function streamAgentChat(payload, onEvent) {
+export async function streamAgentChat(payload, onEvent, signal = null) {
   const response = await fetch(`${API_BASE}/api/agent/stream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+    ...(signal ? { signal } : {}),
   });
 
   if (!response.ok || !response.body) {
@@ -120,6 +172,20 @@ export async function saveMemoryFact(factPayload) {
   return res.json();
 }
 
+export async function fetchMemoryVectors(q = '') {
+  const res = await fetch(`${API_BASE}/api/agent/memory/vectors?q=${encodeURIComponent(q)}`, {
+    cache: 'no-store',
+  });
+  return res.json();
+}
+
+export async function deleteMemoryVector(id) {
+  const res = await fetch(`${API_BASE}/api/agent/memory/vectors/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  return res.json();
+}
+
 export async function fetchCronTasks() {
   const res = await fetch(`${API_BASE}/api/cron/tasks`, { cache: 'no-store' });
   return res.json();
@@ -134,6 +200,13 @@ export async function createCronTask(taskPayload) {
   return res.json();
 }
 
+export async function toggleCronTask(taskId) {
+  const res = await fetch(`${API_BASE}/api/cron/tasks/${encodeURIComponent(taskId)}/toggle`, {
+    method: 'PATCH',
+  });
+  return res.json();
+}
+
 export async function runCronTaskNow(taskId) {
   const res = await fetch(`${API_BASE}/api/cron/tasks/${encodeURIComponent(taskId)}/run`, {
     method: 'POST',
@@ -144,6 +217,47 @@ export async function runCronTaskNow(taskId) {
 export async function deleteCronTask(taskId) {
   const res = await fetch(`${API_BASE}/api/cron/tasks/${encodeURIComponent(taskId)}`, {
     method: 'DELETE',
+  });
+  return res.json();
+}
+
+export async function importSharedChatUrl(url) {
+  const res = await fetch(`${API_BASE}/api/agent/import-shared-chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  return res.json();
+}
+
+export async function writeArtifactToDisk(targetPath, content) {
+  const res = await fetch(`${API_BASE}/api/agent/write-artifact`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetPath, content }),
+  });
+  return res.json();
+}
+
+export async function fetchAgentSettings() {
+  const res = await fetch(`${API_BASE}/api/agent/settings`, { cache: 'no-store' });
+  return res.json();
+}
+
+export async function saveAgentSettings(payload) {
+  const res = await fetch(`${API_BASE}/api/agent/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+export async function enhanceUserPrompt(draft, sessionId = null) {
+  const res = await fetch(`${API_BASE}/api/agent/prompt-enhance`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ draft, sessionId }),
   });
   return res.json();
 }

@@ -9,10 +9,12 @@ const __dirname = path.dirname(__filename);
 const STORE_DIR = path.resolve(__dirname, '../../../vector_store');
 const STORE_FILE = path.join(STORE_DIR, 'xerif_vectors.json');
 
-/**
- * مخزن المتجهات الدلالي المحلي لـ XERIF-AI AGENT
- * يعمل محلياً بالكامل باستخدام nomic-embed-text على كرت RTX 2060 SUPER
- */
+const STOP_WORDS = new Set([
+  'في', 'من', 'عن', 'على', 'إلى', 'حول', 'أو', 'و', 'ما', 'هي', 'هو', 'لي', 'لخّص', 'لخص',
+  'ابحث', 'ذاكرتك', 'الدلالية', 'المحادثة', 'المستوردة', 'الخلاصة', 'التي', 'توصلت', 'إليها',
+  'the', 'and', 'for', 'with', 'about', 'from', 'into', 'summary', 'imported', 'conversation',
+]);
+
 export class LocalVectorStore {
   constructor() {
     this.documents = [];
@@ -75,6 +77,21 @@ export class LocalVectorStore {
     return denom === 0 ? 0 : dot / denom;
   }
 
+  static computeLexicalScore(query, content) {
+    const tokens = query
+      .toLowerCase()
+      .split(/[\s,.;:!?()[\]{}"'`/\\-]+/)
+      .filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
+
+    if (tokens.length === 0) return 0;
+    const lowerContent = content.toLowerCase();
+    let hits = 0;
+    for (const token of tokens) {
+      if (lowerContent.includes(token)) hits++;
+    }
+    return hits / tokens.length;
+  }
+
   isSourceUnchanged(source, fullContentHash) {
     return this.fileHashes[source] === fullContentHash;
   }
@@ -124,22 +141,39 @@ export class LocalVectorStore {
     return record;
   }
 
-  async search(query, { topK = 5, minScore = 0.35, sourcePrefix = null } = {}) {
+  async search(query, { topK = 6, minScore = 0.22, sourcePrefix = null, sourceType = 'all' } = {}) {
     await this.init();
     if (this.documents.length === 0) return [];
 
     const queryEmbedding = await modelRouter.createEmbedding(query);
 
     return this.documents
-      .filter((doc) => (!sourcePrefix ? true : doc.source.startsWith(sourcePrefix)))
-      .map((doc) => ({
-        id: doc.id,
-        source: doc.source,
-        chunkIndex: doc.chunkIndex,
-        content: doc.content,
-        metadata: doc.metadata,
-        score: LocalVectorStore.cosineSimilarity(queryEmbedding, doc.embedding),
-      }))
+      .filter((doc) => {
+        if (sourcePrefix && !doc.source.startsWith(sourcePrefix)) return false;
+        if (sourceType && sourceType !== 'all') {
+          const docType = doc.metadata?.type || (doc.source.startsWith('repo:') ? 'codebase' : 'memory');
+          return docType === sourceType;
+        }
+        return true;
+      })
+      .map((doc) => {
+        const semantic = LocalVectorStore.cosineSimilarity(queryEmbedding, doc.embedding);
+        const lexical = LocalVectorStore.computeLexicalScore(query, doc.content);
+        const docType = doc.metadata?.type || '';
+        const conversationalBoost =
+          sourceType === 'all' && (docType === 'shared_chat' || docType === 'episodic_fact') ? 0.08 : 0;
+
+        const hybridScore = semantic * 0.72 + lexical * 0.28 + conversationalBoost;
+
+        return {
+          id: doc.id,
+          source: doc.source,
+          chunkIndex: doc.chunkIndex,
+          content: doc.content,
+          metadata: doc.metadata,
+          score: hybridScore,
+        };
+      })
       .filter((item) => item.score >= minScore)
       .sort((a, b) => b.score - a.score)
       .slice(0, topK);

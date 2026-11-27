@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>لوحة التحكم والإنتاجية التفاعلية | XERIF Studio</title>
+  <style>
+    :root {
+      --bg-color: #0b0f19;
+      --card-bg: rgba(20, 27, 45, 0.75);
+      --card-border: rgba(255, 255, 255, 0.12);
+      --accent-color: #6366f1;
+      --accent-hover: #4f46e5;
+      --neon-cyan: #06b6d4;
+      --neon-pink: #ec4899;
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --success: #10b981;
+      --danger: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      user-select: none;
+    }
+
+    body {
+      background-color: var(--bg-color);
+      color: var(--text-main);
+      min-height: 100vh;
+      overflow-x: hidden;
+      position: relative;
+    }
+
+    /* خلفية تفاعلية للجسيمات */
+    #particleCanvas {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 0;
+      pointer-events: auto;
+    }
+
+    .app-container {
+      position: relative;
+      z-index: 1;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 2rem 1.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 2rem;
+    }
+
+    /* الهيدر */
+    header {
+      background: var(--card-bg);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--card-border);
+      padding: 1.5rem 2rem;
+      border-radius: 1.5rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+    }
+
+    .logo-area h1 {
+      font-size: 1.6rem;
+      font-weight: 800;
+      background: linear-gradient(135deg, var(--neon-cyan), var(--accent-color), var(--neon-pink));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .logo-area p {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+
+    .header-controls {
+      display: flex;
+      gap: 1rem;
+      align-items: center;
+    }
+
+    .badge {
+      background: rgba(99, 102, 241, 0.15);
+      border: 1px solid var(--accent-color);
+      color: #a5b4fc;
+      padding: 0.4rem 0.9rem;
+      border-radius: 9999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+
+    /* شبكة الأدوات التفاعلية */
+    .grid-layout {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 1.5rem;
+    }
+
+    .card {
+      background: var(--card-bg);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--card-border);
+      border-radius: 1.5rem;
+      padding: 1.5rem;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+      display: flex;
+      flex-direction: column;
+      transition: transform 0.25s ease, border-color 0.25s ease;
+    }
+
+    .card:hover {
+      transform: translateY(-3px);
+      border-color: rgba(99, 102, 241, 0.4);
+    }
+
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1.25rem;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      padding-bottom: 0.75rem;
+    }
+
+    .card-header h2 {
+      font-size: 1.2rem;
+      font-weight: 700;
+    }
+
+    /* مؤقت بومودورو */
+    .pomodoro-display {
+      text-align: center;
+      padding: 1.5rem 0;
+    }
+
+    .timer-text {
+      font-size: 3.8rem;
+      font-weight: 800;
+      letter-spacing: 2px;
+      color: var(--neon-cyan);
+      text-shadow: 0 0 25px rgba(6, 182, 212, 0.35);
+      margin-bottom: 1rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .timer-modes {
+      display: flex;
+      justify-content: center;
+      gap: 0.5rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .btn {
+      padding: 0.6rem 1.2rem;
+      border-radius: 0.75rem;
+      border: none;
+      cursor: pointer;
+      font-size: 0.9rem;
+      font-weight: 600;
+      transition: all 0.2s ease;
+      color: #fff;
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .btn:hover {
+      background: rgba(255, 255, 255, 0.16);
+      transform: scale(1.02);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent-color), var(--accent-hover));
+      box-shadow: 0 4px 15px rgba(99, 102, 241, 0.35);
+    }
+
+    .btn-primary:hover {
+      box-shadow: 0 6px 20px rgba(99, 102, 241, 0.5);
+    }
+
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.2);
+      border: 1px solid var(--danger);
+      color: #fca5a5;
+    }
+
+    .btn-danger:hover {
+      background: var(--danger);
+      color: #fff;
+    }
+
+    .timer-actions {
+      display: flex;
+      justify-content: center;
+      gap: 0.75rem;
+    }
+
+    /* مدير المهام */
+    .task-input-box {
+      display: flex;
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+    }
+
+    .task-input-box input {
+      flex: 1;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid var(--card-border);
+      border-radius: 0.75rem;
+      padding: 0.7rem 1rem;
+      color: var(--text-main);
+      font-size: 0.95rem;
+      outline: none;
+      transition: border-color 0.2s ease;
+    }
+
+    .task-input-box input:focus {
+      border-color: var(--accent-color);
+    }
+
+    .task-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.6rem;
+      max-height: 280px;
+      overflow-y: auto;
+      padding-right: 0.25rem;
+    }
+
+    .task-item {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 0.75rem 1rem;
+      border-radius: 0.75rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      animation: fadeIn 0.3s ease;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .task-item:hover {
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .task-item.completed span {
+      text-decoration: line-through;
+      color: var(--text-muted);
+      opacity: 0.6;
+    }
+
+    .delete-btn {
+      background: none;
+      border: none;
+      color: #f87171;
+      cursor: pointer;
+      font-size: 1.1rem;
+      padding: 0.2rem 0.5rem;
+      border-radius: 0.4rem;
+      transition: background 0.2s;
+    }
+
+    .delete-btn:hover {
+      background: rgba(239, 68, 68, 0.2);
+    }
+
+    /* الملاحظات السريعة ومولد الأفكار */
+    .notes-textarea {
+      width: 100%;
+      height: 140px;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid var(--card-border);
+      border-radius: 0.75rem;
+      padding: 0.8rem;
+      color: var(--text-main);
+      font-size: 0.95rem;
+      resize: none;
+      outline: none;
+      line-height: 1.5;
+    }
+
+    .notes-textarea:focus {
+      border-color: var(--neon-cyan);
+    }
+
+    .counter-stat {
+      display: flex;
+      justify-content: space-around;
+      background: rgba(0, 0, 0, 0.2);
+      padding: 1rem;
+      border-radius: 0.75rem;
+      margin-top: 1rem;
+      text-align: center;
+    }
+
+    .stat-number {
+      font-size: 1.5rem;
+      font-weight: 700;
+      color: var(--neon-pink);
+    }
+
+    .stat-label {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* سكرول بار أنيق */
+    ::-webkit-scrollbar {
+      width: 6px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.15);
+      border-radius: 3px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- خلفية الجزيئات الحية -->
+  <canvas id="particleCanvas"></canvas>
+
+  <div class="app-container">
+    <!-- شريط الرأس -->
+    <header>
+      <div class="logo-area">
+        <h1>XERIF Space</h1>
+        <p>محطة العمل التفاعلية والإنتاجية الذكية</p>
+      </div>
+      <div class="header-controls">
+        <div class="badge" id="liveClock">00:00:00</div>
+        <button class="btn" id="soundToggleBtn" title="تشغيل/كتم المؤثرات الصوتية">🔊 الصوت: مفعّل</button>
+      </div>
+    </header>
+
+    <!-- شبكة الأدوات -->
+    <div class="grid-layout">
+
+      <!-- مؤقت بومودورو الفضائي -->
+      <div class="card">
+        <div class="card-header">
+          <h2>⏱️ مؤقت التركيز (Pomodoro)</h2>
+          <span class="badge" id="sessionTypeBadge">تركيز عمل</span>
+        </div>
+        <div class="pomodoro-display">
+          <div class="timer-modes">
+            <button class="btn btn-primary" onclick="setTimerMode(25, 'تركيز عمل')">25 د</button>
+            <button class="btn" onclick="setTimerMode(5, 'استراحة قصيرة')">5 د</button>
+            <button class="btn" onclick="setTimerMode(15, 'استراحة طويلة')">15 د</button>
+          </div>
+          <div class="timer-text" id="timerCountdown">25:00</div>
+          <div class="timer-actions">
+            <button class="btn btn-primary" id="timerToggleBtn" onclick="toggleTimer()">ابدأ الجلسة</button>
+            <button class="btn btn-danger" onclick="resetTimer()">إعادة ضبط</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- قائمة المهام التفاعلية -->
+      <div class="card">
+        <div class="card-header">
+          <h2>✅ المهام السريعة</h2>
+          <span class="badge" id="taskCountBadge">0 مهام</span>
+        </div>
+        <div class="task-input-box">
+          <input type="text" id="taskInput" placeholder="أدخل مهمة جديدة واضغط Enter..." onkeypress="handleTaskKey(event)">
+          <button class="btn btn-primary" onclick="addTask()">إضافة</button>
+        </div>
+        <ul class="task-list" id="taskList">
+          <!-- يتم توليد المهام هنا -->
+        </ul>
+      </div>
+
+      <!-- المفكرة الحية وإحصاء الكلمات -->
+      <div class="card">
+        <div class="card-header">
+          <h2>📝 مفكرة التفكير السريع</h2>
+          <button class="btn" onclick="clearNotes()" style="padding: 0.3rem 0.6rem; font-size: 0.75rem;">مسح</button>
+        </div>
+        <textarea class="notes-textarea" id="scratchPad" placeholder="اكتب أفكارك وملاحظاتك هنا... تحفظ تلقائياً."></textarea>
+        <div class="counter-stat">
+          <div>
+            <div class="stat-number" id="wordCount">0</div>
+            <div class="stat-label">كلمات</div>
+          </div>
+          <div>
+            <div class="stat-number" id="charCount">0</div>
+            <div class="stat-label">حروف</div>
+          </div>
+          <div>
+            <div class="stat-number" id="completedTasksCount">0</div>
+            <div class="stat-label">مهام منجزة</div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <script>
+    // -----------------------------------------------------
+    // 1. مولد الصوت التخليقي السلس عبر Web Audio API
+    // -----------------------------------------------------
+    let soundEnabled = true;
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    function playTone(freq, type = 'sine', duration = 0.15) {
+      if (!soundEnabled) return;
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+      gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + duration);
+    }
+
+    document.getElementById('soundToggleBtn').addEventListener('click', () => {
+      soundEnabled = !soundEnabled;
+      document.getElementById('soundToggleBtn').textContent = soundEnabled ? '🔊 الصوت: مفعّل' : '🔇 الصوت: مكتوم';
+    });
+
+    // -----------------------------------------------------
+    // 2. خلفية الجزيئات التفاعلية (Interactive Particles)
+    // -----------------------------------------------------
+    const canvas = document.getElementById('particleCanvas');
+    const ctx = canvas.getContext('2d');
+    let particles = [];
+    const mouse = { x: null, y: null, radius: 120 };
+
+    function resizeCanvas() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    window.addEventListener('mousemove', (e) => {
+      mouse.x = e.x;
+      mouse.y = e.y;
+    });
+    window.addEventListener('mouseleave', () => {
+      mouse.x = null;
+      mouse.y = null;
+    });
+
+    class Particle {
+      constructor() {
+        this.x = Math.random() * canvas.width;
+        this.y = Math.random() * canvas.height;
+        this.size = Math.random() * 2 + 1;
+        this.vx = (Math.random() - 0.5) * 0.8;
+        this.vy = (Math.random() - 0.5) * 0.8;
+      }
+      update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        if (this.x < 0 || this.x > canvas.width) this.vx *= -1;
+        if (this.y < 0 || this.y > canvas.height) this.vy *= -1;
+
+        // تفاعل مع الفأرة
+        if (mouse.x !== null) {
+          const dx = mouse.x - this.x;
+          const dy = mouse.y - this.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          if (dist < mouse.radius) {
+            const force = (mouse.radius - dist) / mouse.radius;
+            this.x -= (dx / dist) * force * 3;
+            this.y -= (dy / dist) * force * 3;
+          }
+        }
+      }
+      draw() {
+        ctx.fillStyle = 'rgba(99, 102, 241, 0.45)';
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    for (let i = 0; i < 70; i++) particles.push(new Particle());
+
+    function animateParticles() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < particles.length; i++) {
+        particles[i].update();
+        particles[i].draw();
+        for (let j = i + 1; j < particles.length; j++) {
+          const dx = particles[i].x - particles[j].x;
+          const dy = particles[i].y - particles[j].y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          if (dist < 110) {
+            ctx.strokeStyle = `rgba(6, 182, 212, ${0.2 * (1 - dist / 110)})`;
+            ctx.lineWidth = 0.8;
+            ctx.beginPath();
+            ctx.moveTo(particles[i].x, particles[i].y);
+            ctx.lineTo(particles[j].x, particles[j].y);
+            ctx.stroke();
+          }
+        }
+      }
+      requestAnimationFrame(animateParticles);
+    }
+    animateParticles();
+
+    // -----------------------------------------------------
+    // 3. الساعة الحية
+    // -----------------------------------------------------
+    function updateClock() {
+      const now = new Date();
+      document.getElementById('liveClock').textContent = now.toLocaleTimeString('ar-EG');
+    }
+    setInterval(updateClock, 1000);
+    updateClock();
+
+    // -----------------------------------------------------
+    // 4. مؤقت بومودورو
+    // -----------------------------------------------------
+    let timerMinutes = 25;
+    let timeLeft = 25 * 60;
+    let timerInterval = null;
+    let isRunning = false;
+
+    function formatTime(seconds) {
+      const m = Math.floor(seconds / 60);
+      const s = seconds % 60;
+      return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    }
+
+    function updateTimerDisplay() {
+      document.getElementById('timerCountdown').textContent = formatTime(timeLeft);
+    }
+
+    function setTimerMode(mins, label) {
+      resetTimer();
+      timerMinutes = mins;
+      timeLeft = mins * 60;
+      document.getElementById('sessionTypeBadge').textContent = label;
+      updateTimerDisplay();
+      playTone(440, 'triangle');
+    }
+
+    function toggleTimer() {
+      const btn = document.getElementById('timerToggleBtn');
+      if (isRunning) {
+        clearInterval(timerInterval);
+        btn.textContent = 'استئناف الجلسة';
+        isRunning = false;
+        playTone(300);
+      } else {
+        isRunning = true;
+        btn.textContent = 'إيقاف مؤقت';
+        playTone(550);
+        timerInterval = setInterval(() => {
+          if (timeLeft > 0) {
+            timeLeft--;
+            updateTimerDisplay();
+          } else {
+            clearInterval(timerInterval);
+            isRunning = false;
+            btn.textContent = 'ابدأ الجلسة';
+            playTone(880, 'sine', 0.6);
+            alert('🎉 اكتملت جلسة التركيز! أحسنت عملاً.');
+          }
+        }, 1000);
+      }
+    }
+
+    function resetTimer() {
+      clearInterval(timerInterval);
+      isRunning = false;
+      timeLeft = timerMinutes * 60;
+      document.getElementById('timerToggleBtn').textContent = 'ابدأ الجلسة';
+      updateTimerDisplay();
+    }
+
+    // -----------------------------------------------------
+    // 5. إدارة المهام (LocalStorage)
+    // -----------------------------------------------------
+    let tasks = JSON.parse(localStorage.getItem('xerif_tasks')) || [
+      { id: 1, text: 'تصميم هيكل التطبيق', completed: true },
+      { id: 2, text: 'برمجة التفاعل والمؤثرات الصوتية', completed: false }
+    ];
+
+    function renderTasks() {
+      const list = document.getElementById('taskList');
+      list.innerHTML = '';
+      let completedCount = 0;
+      tasks.forEach(t => {
+        if (t.completed) completedCount++;
+        const li = document.createElement('li');
+        li.className = `task-item ${t.completed ? 'completed' : ''}`;
+        li.innerHTML = `
+          <span onclick="toggleTask(${t.id})">${t.completed ? '✓ ' : '○ '} ${t.text}</span>
+          <button class="delete-btn" onclick="deleteTask(${t.id})">&times;</button>
+        `;
+        list.appendChild(li);
+      });
+      document.getElementById('taskCountBadge').textContent = `${tasks.length} مهام`;
+      document.getElementById('completedTasksCount').textContent = completedCount;
+      localStorage.setItem('xerif_tasks', JSON.stringify(tasks));
+    }
+
+    function addTask() {
+      const input = document.getElementById('taskInput');
+      const val = input.value.trim();
+      if (!val) return;
+      tasks.unshift({ id: Date.now(), text: val, completed: false });
+      input.value = '';
+      playTone(600);
+      renderTasks();
+    }
+
+    function handleTaskKey(e) {
+      if (e.key === 'Enter') addTask();
+    }
+
+    function toggleTask(id) {
+      tasks = tasks.map(t => t.id === id ? { ...t, completed: !t.completed } : t);
+      playTone(480);
+      renderTasks();
+    }
+
+    function deleteTask(id) {
+      tasks = tasks.filter(t => t.id !== id);
+      playTone(250);
+      renderTasks();
+    }
+
+    // -----------------------------------------------------
+    // 6. المفكرة الحية وإحصاء الكلمات
+    // -----------------------------------------------------
+    const pad = document.getElementById('scratchPad');
+    pad.value = localStorage.getItem('xerif_notes') || '';
+    function updateStats() {
+      const txt = pad.value.trim();
+      const words = txt ? txt.split(/\s+/).length : 0;
+      document.getElementById('wordCount').textContent = words;
+      document.getElementById('charCount').textContent = pad.value.length;
+      localStorage.setItem('xerif_notes', pad.value);
+    }
+    pad.addEventListener('input', updateStats);
+    function clearNotes() {
+      if (confirm('هل تريد مسح المفكرة؟')) {
+        pad.value = '';
+        updateStats();
+      }
+    }
+
+    // التهيئة الأولى
+    renderTasks();
+    updateStats();
+    updateTimerDisplay();
+  </script>
+</body>
+</html>

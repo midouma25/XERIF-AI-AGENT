@@ -132,4 +132,17 @@ router.delete('/cron/tasks/:taskId', async (req, res) => {
   }
 });
 
+
+
+router.patch('/cron/tasks/:taskId/toggle', async (req, res) => {
+  try {
+    const task = await cronSchedulerService.toggleTask(req.params.taskId);
+    res.json({ success: true, task });
+  } catch (error) {
+    res.status(400).json({ success: false, error: error.message });
+  }
+});
+
+
+
 export default router;

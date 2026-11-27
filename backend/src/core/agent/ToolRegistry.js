@@ -1,8 +1,6 @@
 import { memoryManager } from '../memory/MemoryManager.js';
+import { localVectorStore } from '../memory/LocalVectorStore.js';
 
-/**
- * السجل المركزي للأدوات (MCP-Compatible Tool Registry) لـ XERIF-AI AGENT
- */
 export class ToolRegistry {
   constructor() {
     this.tools = new Map();
@@ -17,7 +15,7 @@ export class ToolRegistry {
       name,
       description,
       parameters,
-      riskLevel, // 'safe' | 'elevated' | 'destructive'
+      riskLevel,
       execute,
     });
   }
@@ -76,25 +74,60 @@ export class ToolRegistry {
     this.registerTool({
       name: 'semantic_recall',
       description:
-        'Search the local vector database for indexed codebase files, documentation, or past technical solutions using semantic similarity.',
+        'Search long-term semantic memory, imported shared conversations, saved facts, and indexed codebase files. Use sourceType="shared_chat" when searching for imported Gemini/ChatGPT conversations.',
       riskLevel: 'safe',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Natural language or technical search query' },
-          topK: { type: 'number', description: 'Number of top matching chunks to return (default 5)' },
+          query: { type: 'string', description: 'Search query in Arabic or English' },
+          sourceType: {
+            type: 'string',
+            enum: ['all', 'shared_chat', 'memory', 'codebase'],
+            description: 'Filter memory source type (default "all")',
+          },
+          topK: { type: 'number', description: 'Number of top matching chunks to return (default 6)' },
         },
         required: ['query'],
       },
       execute: async (args) => {
-        const results = await memoryManager.semanticSearch(args.query, args.topK || 5);
+        const sourceType = args.sourceType || 'all';
+        const results = await localVectorStore.search(args.query, {
+          topK: args.topK || 6,
+          minScore: 0.22,
+          sourceType,
+        });
+
+        // فحص الجلسات المستوردة المخزنة في مدير الجلسات لضمان عدم تفويت أي محادثة مستوردة
+        const importedConversations = [];
+        if (sourceType === 'all' || sourceType === 'shared_chat') {
+          const allConvs = await memoryManager.listConversations(25);
+          for (const meta of allConvs) {
+            if (meta.sessionId?.startsWith('shared_') || meta.title?.includes('مستورد')) {
+              const fullConv = await memoryManager.getOrCreateConversation(meta.sessionId);
+              const transcript = (fullConv.messages || [])
+                .map((m) => `[${m.role}]: ${m.content}`)
+                .join('\n\n')
+                .slice(0, 6000);
+              if (transcript) {
+                importedConversations.push({
+                  sessionId: meta.sessionId,
+                  title: meta.title,
+                  transcriptPreview: transcript,
+                });
+              }
+            }
+          }
+        }
+
         return {
           matchesFound: results.length,
-          results: results.map((r) => ({
+          importedSessionsFound: importedConversations.length,
+          vectorResults: results.map((r) => ({
             source: r.source,
             score: Number(r.score.toFixed(3)),
             content: r.content,
           })),
+          importedConversations,
         };
       },
     });

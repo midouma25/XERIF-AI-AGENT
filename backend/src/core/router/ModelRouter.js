@@ -38,7 +38,15 @@ export class ModelRouter {
     };
   }
 
-  resolveExecutionChain(taskType, activeMode, hasImages) {
+  estimatePayloadChars(systemPrompt, messages) {
+    const sysLen = typeof systemPrompt === 'string' ? systemPrompt.length : 0;
+    const msgsLen = Array.isArray(messages)
+      ? messages.reduce((sum, m) => sum + (typeof m?.content === 'string' ? m.content.length : 0), 0)
+      : 0;
+    return sysLen + msgsLen;
+  }
+
+  resolveExecutionChain(taskType, activeMode, hasImages, estimatedChars = 0) {
     if (hasImages) {
       if (activeMode === 'local') {
         throw new Error('Vision tasks require Cloud Multimodal (Gemini). Switch mode to "auto" or "cloud".');
@@ -50,28 +58,40 @@ export class ModelRouter {
       return ['ollama'];
     }
 
+    // السياقات الضخمة (>18K حرف) تتجه مباشرة إلى Gemini لتجنب حدود TPM في Groq
+    if (estimatedChars > 18_000) {
+      return activeMode === 'cloud'
+        ? ['gemini', 'openRouter', 'groq']
+        : ['gemini', 'openRouter', 'groq', 'ollama'];
+    }
+
     if (activeMode === 'cloud') {
       switch (taskType) {
-        case 'reasoning':
-          return ['gemini', 'openRouter', 'groq'];
         case 'fast':
           return ['groq', 'gemini', 'openRouter'];
+        case 'reasoning':
         case 'coding':
         default:
-          return ['groq', 'gemini', 'openRouter'];
+          return ['gemini', 'groq', 'openRouter'];
       }
     }
 
+    // الوضع الهجين الذكي (auto):
+    // المهام السريعة والقصيرة (< 800 حرف) -> RTX 2060 محلياً لتوفير حصة السحابة
+    if (taskType === 'fast' && estimatedChars < 800) {
+      return ['ollama', 'groq', 'gemini', 'openRouter'];
+    }
+
+    // المهام البرمجية والتوليد الكثيف -> السحابة الفائقة أولاً (< 8 ثوانٍ) مع بقاء Ollama كاحتياطي مضمون
     switch (taskType) {
       case 'private_coding':
-        return ['ollama', 'groq', 'gemini', 'openRouter'];
-      case 'coding':
-        return ['groq', 'gemini', 'ollama', 'openRouter'];
-      case 'reasoning':
-        return ['gemini', 'openRouter', 'groq', 'ollama'];
+        return ['ollama', 'gemini', 'groq', 'openRouter'];
       case 'fast':
+        return ['groq', 'gemini', 'openRouter', 'ollama'];
+      case 'reasoning':
+      case 'coding':
       default:
-        return ['groq', 'ollama', 'gemini', 'openRouter'];
+        return ['gemini', 'groq', 'openRouter', 'ollama'];
     }
   }
 
@@ -89,11 +109,15 @@ export class ModelRouter {
   }) {
     const activeMode = modeOverride || this.mode;
     const hasImages = Array.isArray(images) && images.length > 0;
-    const chain = this.resolveExecutionChain(taskType, activeMode, hasImages);
+    const estimatedChars = this.estimatePayloadChars(systemPrompt, messages);
 
+    const chain = this.resolveExecutionChain(taskType, activeMode, hasImages, estimatedChars);
     const errors = [];
 
-    for (const providerKey of chain) {
+    for (let i = 0; i < chain.length; i++) {
+      const providerKey = chain[i];
+      const isLastProvider = i === chain.length - 1;
+
       try {
         let rawResult;
 
@@ -106,6 +130,7 @@ export class ModelRouter {
             messages,
             systemPrompt,
             temperature,
+            maxTokens: Math.min(maxTokens, 3072),
             jsonMode,
           });
         } else if (providerKey === 'gemini') {
@@ -124,7 +149,7 @@ export class ModelRouter {
             messages,
             systemPrompt,
             temperature,
-            maxTokens: Math.min(maxTokens, 6000),
+            maxTokens: Math.min(maxTokens, 4096),
             jsonMode,
           });
         } else if (providerKey === 'openRouter') {
@@ -133,7 +158,7 @@ export class ModelRouter {
             messages,
             systemPrompt,
             temperature,
-            maxTokens: Math.min(maxTokens, 6000),
+            maxTokens: Math.min(maxTokens, 4096),
             jsonMode,
           });
         }
@@ -147,7 +172,7 @@ export class ModelRouter {
           try {
             parsedJson = SelfHealingParser.parseJSON(cleanText, requiredJsonKeys);
           } catch (parseErr) {
-            if (allowTextFallback && cleanText.length > 0) {
+            if (allowTextFallback && isLastProvider && cleanText.length > 0) {
               parsedJson = null;
             } else {
               throw parseErr;

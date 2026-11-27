@@ -36,7 +36,8 @@ export class OllamaProvider {
     messages,
     systemPrompt = '',
     model = this.coderModel,
-    temperature = 0.3,
+    temperature = 0.25,
+    maxTokens = 3072,
     jsonMode = false,
   }) {
     const formattedMessages = [];
@@ -51,10 +52,13 @@ export class OllamaProvider {
         model,
         messages: formattedMessages,
         stream: false,
+        keep_alive: '15m',
         ...(jsonMode ? { format: 'json' } : {}),
         options: {
           temperature,
-          num_ctx: 8192,
+          num_ctx: 4096,
+          num_gpu: 99,
+          num_predict: maxTokens,
         },
       },
       { timeout: 120_000 }
@@ -74,7 +78,6 @@ export class OllamaProvider {
   }
 
   async embed(text) {
-    // مهلة 90 ثانية مع إعادة محاولة واحدة لتحمل التحميل الأولي للنموذج في VRAM
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const response = await axios.post(
@@ -82,6 +85,7 @@ export class OllamaProvider {
           {
             model: this.embedModel,
             prompt: text,
+            keep_alive: '10m',
           },
           { timeout: 90_000 }
         );

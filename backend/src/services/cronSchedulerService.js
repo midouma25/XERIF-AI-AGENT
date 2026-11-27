@@ -1,17 +1,43 @@
 import cron from 'node-cron';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { v4 as uuidv4 } from 'uuid';
 import { isDatabaseConnected } from '../config/db.js';
 import { ScheduledTask } from '../core/memory/models/ScheduledTask.js';
 import { agentLoop } from '../core/agent/AgentLoop.js';
 import { toolRegistry } from '../core/agent/ToolRegistry.js';
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const SCHEDULES_FILE = path.resolve(__dirname, '../../data/schedules.json');
+
 export class CronSchedulerService {
   constructor() {
-    this.activeJobs = new Map(); // taskId -> cron.ScheduledTask
-    this.fallbackTasks = new Map(); // احتياطي في RAM إذا كان MongoDB غير متصل
+    this.activeJobs = new Map();
+    this.fallbackTasks = new Map();
+  }
+
+  async persistJsonStore() {
+    await fs.mkdir(path.dirname(SCHEDULES_FILE), { recursive: true });
+    const list = Array.from(this.fallbackTasks.values());
+    await fs.writeFile(SCHEDULES_FILE, JSON.stringify(list, null, 2), 'utf-8');
+  }
+
+  async loadJsonStore() {
+    try {
+      const raw = await fs.readFile(SCHEDULES_FILE, 'utf-8');
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) {
+        list.forEach((t) => this.fallbackTasks.set(t.taskId, t));
+      }
+    } catch {
+      await this.persistJsonStore();
+    }
   }
 
   async init() {
+    await this.loadJsonStore();
     let tasks = [];
     if (isDatabaseConnected()) {
       tasks = await ScheduledTask.find({ enabled: true }).lean();
@@ -33,12 +59,7 @@ export class CronSchedulerService {
       this.activeJobs.delete(task.taskId);
     }
 
-    if (!task.enabled) return;
-
-    if (!cron.validate(task.cronExpression)) {
-      console.warn(`[XERIF-AI CronScheduler] ⚠️ تعبير Cron غير صالح للمهمة "${task.name}": ${task.cronExpression}`);
-      return;
-    }
+    if (!task.enabled || !cron.validate(task.cronExpression)) return;
 
     const job = cron.schedule(task.cronExpression, async () => {
       await this.executeTaskNow(task.taskId);
@@ -50,7 +71,7 @@ export class CronSchedulerService {
   async createTask({ name, cronExpression, prompt, autoApproveDestructive = false }) {
     if (!cron.validate(cronExpression)) {
       throw new Error(
-        `Invalid cron expression "${cronExpression}". Examples: "*/15 * * * *" (every 15 min), "0 9 * * *" (daily at 9 AM).`
+        `Invalid cron expression "${cronExpression}". Examples: "*/15 * * * *", "0 9 * * *".`
       );
     }
 
@@ -70,12 +91,28 @@ export class CronSchedulerService {
 
     if (isDatabaseConnected()) {
       await ScheduledTask.create(taskData);
-    } else {
-      this.fallbackTasks.set(taskId, taskData);
     }
+    this.fallbackTasks.set(taskId, taskData);
+    await this.persistJsonStore();
 
     this.scheduleInMemory(taskData);
     return taskData;
+  }
+
+  async toggleTask(taskId) {
+    let task = isDatabaseConnected()
+      ? await ScheduledTask.findOne({ taskId })
+      : this.fallbackTasks.get(taskId);
+
+    if (!task) throw new Error(`Task "${taskId}" not found.`);
+    task.enabled = !task.enabled;
+
+    if (isDatabaseConnected()) await task.save();
+    this.fallbackTasks.set(taskId, task.toObject ? task.toObject() : task);
+    await this.persistJsonStore();
+
+    this.scheduleInMemory(task);
+    return task;
   }
 
   async listTasks() {
@@ -93,26 +130,21 @@ export class CronSchedulerService {
 
     if (isDatabaseConnected()) {
       await ScheduledTask.deleteOne({ taskId });
-    } else {
-      this.fallbackTasks.delete(taskId);
     }
+    this.fallbackTasks.delete(taskId);
+    await this.persistJsonStore();
 
     return { deleted: true, taskId };
   }
 
   async executeTaskNow(taskId) {
-    let task = null;
-    if (isDatabaseConnected()) {
-      task = await ScheduledTask.findOne({ taskId });
-    } else {
-      task = this.fallbackTasks.get(taskId);
-    }
+    const task = isDatabaseConnected()
+      ? await ScheduledTask.findOne({ taskId })
+      : this.fallbackTasks.get(taskId);
 
     if (!task) {
       throw new Error(`Scheduled task "${taskId}" not found.`);
     }
-
-    console.log(`\n⏰ [XERIF-AI Proactive Execution] بدء تنفيذ المهمة المجدولة: "${task.name}"`);
 
     try {
       const result = await agentLoop.run({
@@ -123,34 +155,24 @@ export class CronSchedulerService {
       });
 
       const preview = (result.response || '').slice(0, 600);
+      task.lastRunAt = new Date();
+      task.lastStatus = 'success';
+      task.lastOutputPreview = preview;
+      task.runCount = (task.runCount || 0) + 1;
 
-      if (isDatabaseConnected()) {
-        task.lastRunAt = new Date();
-        task.lastStatus = 'success';
-        task.lastOutputPreview = preview;
-        task.runCount += 1;
-        await task.save();
-      } else {
-        task.lastRunAt = new Date();
-        task.lastStatus = 'success';
-        task.lastOutputPreview = preview;
-        task.runCount += 1;
-      }
+      if (isDatabaseConnected()) await task.save();
+      this.fallbackTasks.set(taskId, task.toObject ? task.toObject() : task);
+      await this.persistJsonStore();
 
-      console.log(`✅ [XERIF-AI Proactive Execution] اكتملت المهمة "${task.name}" بنجاح.\n`);
       return { success: true, taskId, output: result.response };
     } catch (err) {
-      if (isDatabaseConnected()) {
-        task.lastRunAt = new Date();
-        task.lastStatus = 'error';
-        task.lastOutputPreview = err.message;
-        await task.save();
-      } else {
-        task.lastRunAt = new Date();
-        task.lastStatus = 'error';
-        task.lastOutputPreview = err.message;
-      }
-      console.error(`❌ [XERIF-AI Proactive Execution] فشلت المهمة "${task.name}": ${err.message}`);
+      task.lastRunAt = new Date();
+      task.lastStatus = 'error';
+      task.lastOutputPreview = err.message;
+      if (isDatabaseConnected()) await task.save();
+      this.fallbackTasks.set(taskId, task.toObject ? task.toObject() : task);
+      await this.persistJsonStore();
+
       return { success: false, taskId, error: err.message };
     }
   }
@@ -159,25 +181,16 @@ export class CronSchedulerService {
     toolRegistry.registerTool({
       name: 'cron_scheduler',
       description:
-        'Create, list, trigger immediately, or delete proactive background scheduled tasks for XERIF-AI AGENT using standard 5-field cron expressions.',
+        'Create, list, trigger immediately, or delete proactive background scheduled tasks using 5-field cron expressions.',
       riskLevel: 'elevated',
       parameters: {
         type: 'object',
         properties: {
-          action: {
-            type: 'string',
-            enum: ['create', 'list', 'run_now', 'delete'],
-          },
-          name: { type: 'string', description: 'Human-readable name for the scheduled task' },
-          cronExpression: {
-            type: 'string',
-            description: '5-field cron schedule (e.g. "0 8 * * *" for daily at 8:00 AM, "*/30 * * * *" for every 30 mins)',
-          },
-          prompt: {
-            type: 'string',
-            description: 'The autonomous instruction the agent should execute when triggered',
-          },
-          taskId: { type: 'string', description: 'Task ID (required for run_now or delete)' },
+          action: { type: 'string', enum: ['create', 'list', 'run_now', 'delete'] },
+          name: { type: 'string' },
+          cronExpression: { type: 'string' },
+          prompt: { type: 'string' },
+          taskId: { type: 'string' },
         },
         required: ['action'],
       },

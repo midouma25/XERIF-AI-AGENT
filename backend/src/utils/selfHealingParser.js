@@ -10,14 +10,12 @@ export class SelfHealingParser {
       throw new Error('Empty response received from model.');
     }
 
-    // 1. إزالة أي إطار كود خارجي مهما كان اسمه (```json أو ```markdown أو ```)
     let withoutFences = cleaned;
     const fencedMatch = cleaned.match(/```[a-zA-Z0-9_-]*\s*([\s\S]*?)\s*```/);
     if (fencedMatch && fencedMatch[1]) {
       withoutFences = fencedMatch[1].trim();
     }
 
-    // 2. استخراج أول كائن { ... } أو مصفوفة [ ... ] متوازنة بدقة
     let candidate = withoutFences;
     const objectStart = withoutFences.indexOf('{');
     const arrayStart = withoutFences.indexOf('[');
@@ -65,12 +63,30 @@ export class SelfHealingParser {
       }
     }
 
-    // 3. إصلاح الفواصل الزائدة ورموز التحكم غير الصالحة
-    const healedJsonString = candidate
+    // إصلاح أخطاء شائعة في JSON النماذج مثل "key",":", "" أو الفواصل الزائدة
+    let healedJsonString = candidate
+      .replace(/"\s*,\s*":"\s*,\s*/g, '": ')
       .replace(/,\s*([}\]])/g, '$1')
       .replace(/[\u0000-\u0019]+/g, ' ');
 
-    const parsed = JSON.parse(healedJsonString);
+    // إغلاق الأقواس المفتوحة إذا انقطع رد النموذج في النهاية
+    const openBraces = (healedJsonString.match(/\{/g) || []).length;
+    const closeBraces = (healedJsonString.match(/\}/g) || []).length;
+    if (openBraces > closeBraces) {
+      healedJsonString += '}'.repeat(openBraces - closeBraces);
+    }
+    const openBrackets = (healedJsonString.match(/\[/g) || []).length;
+    const closeBrackets = (healedJsonString.match(/\]/g) || []).length;
+    if (openBrackets > closeBrackets) {
+      healedJsonString += ']'.repeat(openBrackets - closeBrackets);
+    }
+
+    let parsed = JSON.parse(healedJsonString);
+
+    // فك التغليف التلقائي إذا أعاد النموذج مصفوفة تحتوي على كائن قرار واحد
+    if (Array.isArray(parsed) && parsed.length === 1 && typeof parsed[0] === 'object' && parsed[0] !== null) {
+      parsed = parsed[0];
+    }
 
     if (requiredKeys.length > 0 && typeof parsed === 'object' && parsed !== null) {
       const missing = requiredKeys.filter((key) => !(key in parsed));
@@ -80,6 +96,21 @@ export class SelfHealingParser {
     }
 
     return parsed;
+  }
+
+  /**
+   * استخراج نص مقروء نظيف ومنع تسرب JSON خام إلى واجهة المستخدم عند تعثر التحليل
+   */
+  static extractReadableFallback(rawText) {
+    const cleaned = this.stripThinkingBlocks(rawText);
+    const finalMatch = cleaned.match(/"finalResponse"\s*:\s*"([\s\S]*?)(?:"\s*\}|"$)/);
+    if (finalMatch && finalMatch[1]?.trim()) {
+      return finalMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim();
+    }
+    if (cleaned.trim().startsWith('{') || cleaned.trim().startsWith('[')) {
+      return '⚠️ تعذر تحليل استجابة النموذج المهيكلة لهذه الخطوة. يرجى إعادة المحاولة أو التبديل إلى الوضع السحابي.';
+    }
+    return cleaned;
   }
 
   static extractCodeBlocks(rawText) {

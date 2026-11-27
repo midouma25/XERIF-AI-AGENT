@@ -7,6 +7,7 @@ import { localVectorStore } from './core/memory/LocalVectorStore.js';
 import { toolRegistry } from './core/agent/ToolRegistry.js';
 import { registerAllTools } from './tools/registerAllTools.js';
 import { cronSchedulerService } from './services/cronSchedulerService.js';
+import { fileWatcherService } from './core/automation/FileWatcherService.js';
 import routerTestRoutes from './routes/routerTestRoutes.js';
 import agentRoutes from './routes/agentRoutes.js';
 import voiceAndCronRoutes from './routes/voiceAndCronRoutes.js';
@@ -45,8 +46,9 @@ async function bootstrap() {
   await connectDatabase();
   await localVectorStore.init();
   await cronSchedulerService.init();
+  fileWatcherService.start();
 
-  app.listen(config.port, async () => {
+  const server = app.listen(config.port, async () => {
     console.log('\n==================================================');
     console.log(`🚀 [XERIF-AI AGENT] الخادم يعمل على: http://localhost:${config.port}`);
     console.log('==================================================');
@@ -57,6 +59,9 @@ async function bootstrap() {
     console.log(`⚡ [Tier 3A - Groq Keys]: ${status.tier3a_fastCloud.totalKeys} مفاتيح نشطة`);
     console.log(`🛠️  [Active Agent Tools (${toolRegistry.listTools().length})]: ${toolRegistry.listTools().map((t) => t.name).join(', ')}\n`);
   });
+
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
 }
 
 bootstrap();

@@ -9,6 +9,7 @@ export class AgentPrompts {
    - If you need information from memory, local codebase, files, terminal, or web, call the appropriate tool first.
    - If a previous tool call failed or returned an error, diagnose the root cause and invoke a corrective action automatically.
    - When you have gathered all necessary facts or completed the requested actions, output the final comprehensive response.
+   - When asked about the architecture, capabilities, or internal implementation of XERIF-AI AGENT itself, ALWAYS call "semantic_recall" (with sourceType="codebase") or inspect "src/" subdirectories before claiming a feature is missing.
 3. **Current Workspace Directory:** \`${workspacePath}\`
 
 # AVAILABLE TOOLS

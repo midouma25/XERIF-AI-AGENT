@@ -4,15 +4,23 @@ import { modelRouter } from '../router/ModelRouter.js';
 import { memoryManager } from '../memory/MemoryManager.js';
 import { toolRegistry } from './ToolRegistry.js';
 import { AgentPrompts } from './AgentPrompts.js';
+import { SelfHealingParser } from '../../utils/selfHealingParser.js';
 
-/**
- * حلقة الوكيل المستقلة لـ XERIF-AI AGENT (Plan -> Tool -> Verify -> Respond)
- */
 export class AgentLoop extends EventEmitter {
   constructor() {
     super();
-    this.maxIterations = 8;
+    this.maxIterations = 12;
     this.pendingApprovals = new Map();
+    this.activeRuns = new Map(); // sessionId -> { runId, aborted: boolean }
+  }
+
+  abortSession(sessionId) {
+    const active = this.activeRuns.get(sessionId);
+    if (active) {
+      active.aborted = true;
+      return { stopped: true, sessionId, runId: active.runId };
+    }
+    return { stopped: false, sessionId };
   }
 
   emitStep(runId, eventType, payload) {
@@ -36,6 +44,9 @@ export class AgentLoop extends EventEmitter {
     const runId = uuidv4();
     const startTime = Date.now();
     const executionSteps = [];
+    const modifiedFiles = new Set();
+    const runControl = { runId, aborted: false };
+    this.activeRuns.set(sessionId, runControl);
 
     const listener = (evt) => {
       if (evt.runId === runId && typeof onEvent === 'function') {
@@ -69,17 +80,23 @@ export class AgentLoop extends EventEmitter {
 
       let finalAnswer = '';
       let lastMeta = null;
+      const executedSignatures = new Set();
 
       for (let step = 1; step <= this.maxIterations; step++) {
+        if (runControl.aborted) {
+          finalAnswer = '⏹️ تم إيقاف عملية التوليد والتنفيذ بناءً على طلبك.';
+          break;
+        }
+
         this.emitStep(runId, 'thinking', {
           step,
           message: `الخطوة ${step}: تحليل الخطة واتخاذ القرار...`,
         });
 
-    const decisionResult = await modelRouter.generate({
+        const decisionResult = await modelRouter.generate({
           systemPrompt,
           messages: scratchpadMessages,
-          taskType: step === 1 ? taskType : 'fast',
+          taskType,
           modeOverride,
           temperature: 0.25,
           jsonMode: true,
@@ -88,15 +105,27 @@ export class AgentLoop extends EventEmitter {
           images: step === 1 ? images : [],
         });
 
+        if (runControl.aborted) {
+          finalAnswer = '⏹️ تم إيقاف عملية التوليد والتنفيذ بناءً على طلبك.';
+          break;
+        }
+
         lastMeta = decisionResult.meta;
         const decision = decisionResult.json;
 
-           // إذا أجاب النموذج بنص عادي أو JSON غير قياسي في الخطوة الأخيرة
         if (!decision) {
-          const fallbackMatch = decisionResult.text.match(/"finalResponse"\s*:\s*"([\s\S]*?)"\s*\}\s*$/);
-          finalAnswer = fallbackMatch
-            ? fallbackMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\')
-            : decisionResult.text;
+          finalAnswer = SelfHealingParser.extractReadableFallback(decisionResult.text);
+          break;
+        }
+
+        if (Array.isArray(decision.plan) && decision.plan.length > 0) {
+          this.emitStep(runId, 'plan', { step, thought: decision.thought, plan: decision.plan });
+        }
+
+        if (decision.action === 'final_answer' || !decision.toolCall?.name) {
+          finalAnswer = decision.finalResponse?.trim()
+            ? decision.finalResponse
+            : SelfHealingParser.extractReadableFallback(decisionResult.text);
           break;
         }
 
@@ -105,14 +134,24 @@ export class AgentLoop extends EventEmitter {
         const tool = toolRegistry.getTool(toolName);
 
         if (!tool) {
-          const missingMsg = `Tool "${toolName}" does not exist. Choose only from registered tools.`;
-          scratchpadMessages.push({
-            role: 'assistant',
-            content: JSON.stringify(decision),
-          });
+          scratchpadMessages.push({ role: 'assistant', content: JSON.stringify(decision) });
           scratchpadMessages.push({
             role: 'user',
-            content: `[SYSTEM ERROR]: ${missingMsg}`,
+            content: `[SYSTEM ERROR]: Tool "${toolName}" does not exist. Choose only from registered tools.`,
+          });
+          continue;
+        }
+
+        const requiredParams = tool.parameters?.required || [];
+        const missingParams = requiredParams.filter(
+          (key) => toolArgs[key] === undefined || toolArgs[key] === null || toolArgs[key] === ''
+        );
+
+        if (missingParams.length > 0) {
+          scratchpadMessages.push({ role: 'assistant', content: JSON.stringify(decision) });
+          scratchpadMessages.push({
+            role: 'user',
+            content: `[SYSTEM VALIDATION ERROR]: Tool "${toolName}" requires non-empty parameters: ${missingParams.join(', ')}. Schema: ${JSON.stringify(tool.parameters)}. Either provide valid arguments or set action="final_answer" and write the complete code directly inside "finalResponse".`,
           });
           continue;
         }
@@ -162,6 +201,17 @@ export class AgentLoop extends EventEmitter {
           };
         }
 
+        const callSignature = `${toolName}:${JSON.stringify(toolArgs)}`;
+        if (executedSignatures.has(callSignature)) {
+          scratchpadMessages.push({ role: 'assistant', content: JSON.stringify(decision) });
+          scratchpadMessages.push({
+            role: 'user',
+            content: `[SYSTEM LOOP GUARD]: You already executed "${toolName}" with the exact same arguments. Do NOT call it again. Use the results already retrieved above and respond with action="final_answer" now.`,
+          });
+          continue;
+        }
+        executedSignatures.add(callSignature);
+
         const toolStart = Date.now();
         this.emitStep(runId, 'tool_start', {
           step,
@@ -175,6 +225,14 @@ export class AgentLoop extends EventEmitter {
 
         try {
           toolOutput = await tool.execute(toolArgs, { workspacePath, sessionId });
+          if (
+            stepStatus === 'success' &&
+            toolName === 'fs_manager' &&
+            (toolArgs.operation === 'write_file' || toolArgs.operation === 'patch_file') &&
+            toolOutput?.path
+          ) {
+            modifiedFiles.add(toolOutput.path);
+          }
         } catch (toolErr) {
           stepStatus = 'error';
           toolOutput = { error: toolErr.message };
@@ -219,21 +277,25 @@ export class AgentLoop extends EventEmitter {
           }
         }
 
-        scratchpadMessages.push({
-          role: 'assistant',
-          content: JSON.stringify(decision),
-        });
+        const rawToolJson = JSON.stringify(toolOutput);
+        const safeToolPayload =
+          rawToolJson.length > 10_000
+            ? rawToolJson.slice(0, 10_000) + '... [TRUNCATED FOR CONTEXT SAFETY]'
+            : rawToolJson;
+
+        scratchpadMessages.push({ role: 'assistant', content: JSON.stringify(decision) });
         scratchpadMessages.push({
           role: 'user',
-          content: `[TOOL RESULT for "${toolName}" (${stepStatus})]:\n${JSON.stringify(toolOutput)}${verificationNote}`,
+          content: `[TOOL RESULT for "${toolName}" (${stepStatus})]:\n${safeToolPayload}${verificationNote}`,
         });
       }
 
       if (!finalAnswer) {
-        finalAnswer = 'تم الوصول إلى الحد الأقصى لخطوات التنفيذ الذاتية. إليك ملخص ما تم إنجازه في الخطوات السابقة.';
+        finalAnswer = 'تم الوصول إلى الحد الأقصى لخطوات التنفيذ الذاتية (12 خطوة). إليك ملخص ما تم إنجازه.';
       }
 
       const totalDuration = Date.now() - startTime;
+      const modifiedFilesList = Array.from(modifiedFiles);
 
       await memoryManager.appendMessage(sessionId, {
         role: 'assistant',
@@ -249,6 +311,7 @@ export class AgentLoop extends EventEmitter {
         sessionId,
         response: finalAnswer,
         executionSteps,
+        modifiedFiles: modifiedFilesList,
         meta: { ...lastMeta, durationMs: totalDuration },
       });
 
@@ -258,12 +321,14 @@ export class AgentLoop extends EventEmitter {
         sessionId,
         response: finalAnswer,
         executionSteps,
+        modifiedFiles: modifiedFilesList,
         meta: { ...lastMeta, durationMs: totalDuration },
       };
     } catch (error) {
       this.emitStep(runId, 'error', { error: error.message });
       throw error;
     } finally {
+      this.activeRuns.delete(sessionId);
       this.off('agent_event', listener);
     }
   }
