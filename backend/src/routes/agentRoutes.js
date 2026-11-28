@@ -8,6 +8,9 @@ import { sharedChatReaderTool } from '../tools/sharedChatReaderTool.js';
 import { fsManagerTool } from '../tools/fsManagerTool.js';
 import { modelRouter } from '../core/router/ModelRouter.js';
 import { SettingsVault } from '../core/automation/SettingsVault.js';
+import { ConversationExportService } from '../services/conversationExportService.js';
+
+
 
 const router = express.Router();
 
@@ -176,13 +179,32 @@ router.delete('/conversations/:sessionId', async (req, res) => {
   }
 });
 
+// استبدل مسار GET /conversations/:sessionId/export الحالي بهذا:
+
 router.get('/conversations/:sessionId/export', async (req, res) => {
   try {
-    const format = req.query.format === 'json' ? 'json' : 'md';
-    const exported = await memoryManager.exportConversation(req.params.sessionId, format);
-    res.json({ success: true, ...exported });
+    const format = String(req.query.format || 'gemini_zip');
+    const includeSteps = req.query.includeSteps !== 'false';
+    const scope = String(req.query.scope || 'single');
+
+    const exported = await ConversationExportService.exportSession(req.params.sessionId, {
+      format,
+      includeSteps,
+      scope,
+    });
+
+    if (exported.isBinary) {
+      res.setHeader('Content-Type', exported.mimeType);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename*=UTF-8''${encodeURIComponent(exported.filename)}`
+      );
+      return res.send(exported.buffer);
+    }
+
+    return res.json({ success: true, ...exported });
   } catch (error) {
-    res.status(400).json({ success: false, error: error.message });
+    return res.status(400).json({ success: false, error: error.message });
   }
 });
 
@@ -246,6 +268,67 @@ router.post('/memory/index-codebase', async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 });
+
+
+router.post('/conversations/import-file', async (req, res) => {
+  try {
+    const filename = String(req.body?.filename || 'imported_chat.md');
+    let rawContent = req.body?.content;
+
+    // فك تغليف كائن PowerShell 5.1 ({ value: "...", PSPath: "..." })
+    if (rawContent && typeof rawContent === 'object' && typeof rawContent.value === 'string') {
+      rawContent = rawContent.value;
+    }
+
+    let parsedBundle = null;
+    let textContent = '';
+
+    if (rawContent && typeof rawContent === 'object') {
+      parsedBundle = rawContent;
+      textContent = JSON.stringify(rawContent);
+    } else {
+      textContent = String(rawContent ?? '');
+    }
+
+    if (!textContent.trim()) {
+      return res.status(400).json({ success: false, error: 'محتوى الملف فارغ.' });
+    }
+
+    if (!parsedBundle && filename.endsWith('.json')) {
+      try {
+        parsedBundle = JSON.parse(textContent);
+      } catch {
+        // يُعامل كنص عادي إذا لم يكن JSON صالحاً
+      }
+    }
+
+    const newSessionId = `imported_${Date.now()}`;
+    await memoryManager.getOrCreateConversation(newSessionId);
+    const title = parsedBundle?.title || `ملف مستورد: ${filename.replace(/\.[^.]+$/, '')}`;
+
+    if (Array.isArray(parsedBundle?.messages) && parsedBundle.messages.length > 0) {
+      for (const msg of parsedBundle.messages) {
+        await memoryManager.appendMessage(newSessionId, {
+          role: msg.role === 'assistant' ? 'assistant' : 'user',
+          content: msg.content,
+        });
+      }
+    } else {
+      await memoryManager.appendMessage(newSessionId, {
+        role: 'user',
+        content: `[سجل محادثة مستورد من الملف: ${filename}]\n\n${textContent.slice(0, 30000)}`,
+      });
+    }
+
+    await memoryManager.updateConversation(newSessionId, { title });
+    const updatedConv = await memoryManager.getOrCreateConversation(newSessionId);
+
+    return res.json({ success: true, importedSessionId: newSessionId, conv: updatedConv });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 
 // حفظ كود من لوحة الأكواد مباشرة إلى القرص
 router.post('/write-artifact', async (req, res) => {

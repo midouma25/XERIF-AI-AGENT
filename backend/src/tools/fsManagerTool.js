@@ -42,7 +42,8 @@ export const fsManagerTool = {
       },
       content: {
         type: 'string',
-        description: 'Full file content for write_file',
+        description:
+          'Full file content for write_file (omit inside JSON when providing raw content in <XERIF_FILE_CONTENT>...</XERIF_FILE_CONTENT> block after JSON)',
       },
       searchBlock: {
         type: 'string',
@@ -93,7 +94,9 @@ export const fsManagerTool = {
 
       case 'write_file': {
         if (typeof content !== 'string') {
-          throw new Error('Parameter "content" is required for write_file.');
+          throw new Error(
+            'Missing file content for write_file. Output your JSON toolCall without "content" and immediately append <XERIF_FILE_CONTENT>your raw code</XERIF_FILE_CONTENT> after the JSON block.'
+          );
         }
         await fs.mkdir(path.dirname(resolvedPath), { recursive: true });
         await fs.writeFile(resolvedPath, content, 'utf-8');
@@ -128,7 +131,15 @@ export const fsManagerTool = {
           throw new Error('Parameter "query" is required for search_text.');
         }
         const matches = [];
-        const ignoreDirs = new Set(['node_modules', '.git', '.next', 'dist', 'build', 'vector_store', '__pycache__']);
+        const ignoreDirs = new Set([
+          'node_modules',
+          '.git',
+          '.next',
+          'dist',
+          'build',
+          'vector_store',
+          '__pycache__',
+        ]);
 
         async function scan(dir) {
           if (matches.length >= 40) return;

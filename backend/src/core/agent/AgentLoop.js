@@ -76,9 +76,42 @@ export class AgentLoop extends EventEmitter {
    * استخراج محتوى الملف المرفق بوسم <XERIF_FILE_CONTENT> خارج غلاف JSON
    */
   extractHybridFileContent(rawText = '') {
-    const match = String(rawText).match(/<XERIF_FILE_CONTENT>\s*([\s\S]*?)(?:<\/XERIF_FILE_CONTENT>|$)/i);
+    const match = String(rawText).match(
+      /<XERIF_FILE_CONTENT>\s*([\s\S]*?)(?:<\/XERIF_FILE_CONTENT>|$)/i
+    );
     if (match && match[1]) {
-      return match[1].replace(/^\n+|\n+$/g, '');
+      let extracted = match[1].replace(/^\r?\n|\r?\n$/g, '');
+      const fencedMatch = extracted.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$/);
+      if (fencedMatch) {
+        extracted = fencedMatch[1];
+      }
+      return extracted;
+    }
+    return null;
+  }
+
+  /**
+   * استخلاص كائن القرار JSON بأمان مع عزل كتلة <XERIF_FILE_CONTENT> لمنع تداخل الأقواس
+   */
+  parseDecisionSafely(decisionResult) {
+    if (decisionResult?.json && typeof decisionResult.json === 'object') {
+      return decisionResult.json;
+    }
+
+    const cleanHeader = String(decisionResult?.text || '')
+      .replace(/<XERIF_FILE_CONTENT>[\s\S]*$/i, '')
+      .trim();
+
+    const fencedJson = cleanHeader.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const candidate = fencedJson ? fencedJson[1].trim() : cleanHeader;
+    const objectMatch = candidate.match(/(\{[\s\S]*\})/);
+
+    if (objectMatch) {
+      try {
+        return JSON.parse(objectMatch[1]);
+      } catch {
+        return null;
+      }
     }
     return null;
   }
@@ -226,6 +259,7 @@ export class AgentLoop extends EventEmitter {
           message: `الخطوة ${step}: تحليل السياق واتخاذ القرار...`,
         });
 
+        // jsonMode: false يسمح للنموذج بإخراج كتلة <XERIF_FILE_CONTENT> بعد JSON دون حظر من واجهة API
         const decisionResult = await modelRouter.generate({
           systemPrompt,
           messages: scratchpadMessages,
@@ -233,7 +267,7 @@ export class AgentLoop extends EventEmitter {
           modeOverride,
           temperature: 0.3,
           maxTokens: 12288,
-          jsonMode: true,
+          jsonMode: false,
           requiredJsonKeys: ['thought', 'action'],
           allowTextFallback: true,
           images: step === 1 ? images : [],
@@ -245,10 +279,15 @@ export class AgentLoop extends EventEmitter {
         }
 
         lastMeta = decisionResult.meta;
-        const decision = decisionResult.json;
+        const decision = this.parseDecisionSafely(decisionResult);
 
         if (!decision) {
-          finalAnswer = SelfHealingParser.extractReadableFallback(decisionResult.text);
+          finalAnswer = SelfHealingParser.extractReadableFallback(
+            String(decisionResult.text || '').replace(
+              /<XERIF_FILE_CONTENT>[\s\S]*?(?:<\/XERIF_FILE_CONTENT>|$)/gi,
+              ''
+            )
+          );
           break;
         }
 
@@ -266,9 +305,13 @@ export class AgentLoop extends EventEmitter {
         const toolName = decision.toolCall.name;
         const toolArgs = { ...(decision.toolCall.arguments || {}) };
 
-        // حقن محتوى الملف الخام من وسم <XERIF_FILE_CONTENT> إن وُجد
+        // حقن محتوى الملف الخام من وسم <XERIF_FILE_CONTENT> قبل أي تحقق أو تنفيذ
         if (toolName === 'fs_manager' && toolArgs.operation === 'write_file' && !toolArgs.content) {
-          const hybridContent = this.extractHybridFileContent(decisionResult.text);
+          const hybridContent =
+            this.extractHybridFileContent(decisionResult.text) ??
+            this.extractHybridFileContent(decision.finalResponse) ??
+            this.extractHybridFileContent(decision.thought);
+
           if (hybridContent !== null) {
             toolArgs.content = hybridContent;
           }

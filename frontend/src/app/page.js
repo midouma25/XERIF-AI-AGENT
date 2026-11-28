@@ -28,6 +28,9 @@ import {
   FileDown,
   Wand2,
   AudioLines,
+  Bot,
+  Zap,
+  Layers,
 } from 'lucide-react';
 import Sidebar from '../components/Sidebar';
 import ExecutionTimeline from '../components/ExecutionTimeline';
@@ -35,6 +38,8 @@ import ArtifactsPanel from '../components/ArtifactsPanel';
 import VoiceModal from '../components/VoiceModal';
 import SystemDrawer from '../components/SystemDrawer';
 import SettingsModal from '../components/SettingsModal';
+import ExportModal from '../components/ExportModal';
+import MarkdownRenderer from '../components/MarkdownRenderer';
 import {
   API_BASE,
   fetchSystemHealth,
@@ -58,13 +63,13 @@ function extractArtifactsFromMessage(msg) {
   if (!msg) return [];
   const artifacts = [];
 
-  // 1. استخراج الملفات التي كتبها الوكيل عبر أداة fs_manager
   if (Array.isArray(msg.executionSteps)) {
     for (const step of msg.executionSteps) {
+      const fileContent = step.toolInput?.content || step.toolOutput?.content;
       if (
         step.toolName === 'fs_manager' &&
         (step.toolInput?.operation === 'write_file' || step.toolInput?.operation === 'patch_file') &&
-        step.toolInput?.content
+        fileContent
       ) {
         const filePath = step.toolOutput?.path || step.toolInput?.targetPath || 'artifact.txt';
         const fileName = filePath.split(/[\\/]/).pop();
@@ -73,13 +78,12 @@ function extractArtifactsFromMessage(msg) {
           title: fileName,
           filePath,
           language: ext,
-          code: step.toolInput.content,
+          code: fileContent,
         });
       }
     }
   }
 
-  // 2. استخراج أي مقاطع برمجية داخل النص النهائي إن لم تُستخرج من الأداة
   if (artifacts.length === 0 && msg.content) {
     const regex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
     let match;
@@ -104,24 +108,32 @@ const STARTER_CARDS = [
     prompt: 'افحص بنية مشروعي الحالي XERIF-AI AGENT في مجلد src/ وقدّم تحليلاً معمارياً مفصلاً لأبرز نقاط القوة والفرص التحسينية.',
   },
   {
-    title: 'بناء ميزة متعددة الملفات',
-    desc: 'أنشئ وحدة برمجية متكاملة واختبرها ذاتياً في الطرفية.',
+    title: 'بناء وحدة برمجية متكاملة',
+    desc: 'أنشئ ملفاً تنفيذياً واختبره ذاتياً في الطرفية المعزولة.',
     prompt: 'أنشئ سكريبت Node.js متكامل للتحقق من سلامة جميع ملفات JSON في المشروع واختبر تشغيله في الطرفية.',
   },
   {
-    title: 'البحث في الذاكرة الدلالية',
-    desc: 'استرجع الخلاصات من المحادثات المستوردة والملفات المفهرسة.',
+    title: 'استرجاع الذاكرة الدلالية',
+    desc: 'ابحث في المحادثات المستوردة والملفات المفهرسة ولخّص القرارات.',
     prompt: 'ابحث في ذاكرتك الدلالية عن المحادثات المستوردة والقرارات المعمارية السابقة ولخّصها في نقاط واضحة.',
   },
   {
-    title: 'أتمتة مهمة مجدولة',
-    desc: 'أنشئ مهمة استباقية تعمل تلقائياً في الخلفية بجدول Cron.',
+    title: 'أتمتة مهمة استباقية',
+    desc: 'أنشئ مهمة مجدولة تعمل تلقائياً في الخلفية بنظام Cron.',
     prompt: 'أنشئ مهمة مجدولة يومية عند الساعة التاسعة صباحاً تقوم بفحص حالة النظام وتحديث فهرس الكود.',
   },
 ];
 
+const SLASH_COMMANDS = [
+  { cmd: '/review ', label: 'تدقيق أمني ومعماري', desc: 'تحليل جراحي للكود واستخراج الثغرات' },
+  { cmd: '/build ', label: 'بناء وتنفيذ مستقل', desc: 'إنشاء ملفات وتشغيلها في مساحة العمل' },
+  { cmd: '/memory ', label: 'بحث في الذاكرة الدلالية', desc: 'استرجاع القرارات والمحادثات المستوردة' },
+  { cmd: '/cron ', label: 'جدولة مهمة استباقية', desc: 'إضافة مهمة تلقائية في الخلفية' },
+];
+
 export default function XerifCommandCenter() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [sessionId, setSessionId] = useState('xerif-main-session');
   const [sessionTitle, setSessionTitle] = useState('مركز القيادة الذكي');
   const [workspacePath, setWorkspacePath] = useState('E:\\XERIF-AI AGENT\\workspace');
@@ -148,6 +160,7 @@ export default function XerifCommandCenter() {
   const [editingMsgText, setEditingMsgText] = useState('');
   const [copiedMsgIdx, setCopiedMsgIdx] = useState(null);
   const [speakingIdx, setSpeakingIdx] = useState(null);
+  const [feedbackGiven, setFeedbackGiven] = useState({});
 
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState(null);
@@ -160,6 +173,7 @@ export default function XerifCommandCenter() {
 
   const chatEndRef = useRef(null);
   const fileInputRef = useRef(null);
+  const textareaRef = useRef(null);
   const abortControllerRef = useRef(null);
   const activeAudioRef = useRef(null);
   const recognitionRef = useRef(null);
@@ -188,6 +202,14 @@ export default function XerifCommandCenter() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, liveEvents]);
 
+  // ضبط ارتفاع مربع الإدخال تلقائياً مثل Gemini و Claude
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [input]);
+
   const loadSession = async (id) => {
     setSessionId(id);
     setPendingApproval(null);
@@ -200,7 +222,6 @@ export default function XerifCommandCenter() {
       if (conv.activeWorkspace) setWorkspacePath(conv.activeWorkspace);
       setMessages(loadedMsgs);
 
-      // استرجاع جميع الملفات المعدّلة وآخر الأكواد المكتوبة في الجلسة
       const sessionModified = new Set();
       let latestArtifacts = [];
       for (const m of loadedMsgs) {
@@ -233,6 +254,7 @@ export default function XerifCommandCenter() {
     setArtifacts([]);
     setModifiedFiles([]);
     setShowArtifacts(false);
+    setFeedbackGiven({});
   };
 
   const handleChangeWorkspace = async () => {
@@ -384,6 +406,22 @@ export default function XerifCommandCenter() {
     recognition.start();
   };
 
+  const normalizeSlashCommand = (rawText) => {
+    if (rawText.startsWith('/review ')) {
+      return `قم بمراجعة هذا الكود واستخراج الثغرات الأمنية والمنطقية مع تقديم الحل البديل:\n\n${rawText.slice(8)}`;
+    }
+    if (rawText.startsWith('/memory ')) {
+      return `ابحث في ذاكرتك الدلالية والمحادثات المستوردة عن: ${rawText.slice(8)}`;
+    }
+    if (rawText.startsWith('/cron ')) {
+      return `أنشئ مهمة مجدولة استباقية (Cron): ${rawText.slice(6)}`;
+    }
+    if (rawText.startsWith('/build ')) {
+      return rawText.slice(7);
+    }
+    return rawText;
+  };
+
   const executePromptStream = async (promptText, imgs = []) => {
     setIsRunning(true);
     setLiveEvents([]);
@@ -458,7 +496,8 @@ export default function XerifCommandCenter() {
       .map((f) => `[مرفق ملف: ${f.name}]\n\`\`\`\n${f.content}\n\`\`\``)
       .join('\n\n');
 
-    const userText = [filesPrefix, input.trim() || 'حلل المرفقات بدقة.'].filter(Boolean).join('\n\n');
+    const cleanedPrompt = normalizeSlashCommand(input.trim());
+    const userText = [filesPrefix, cleanedPrompt || 'حلل المرفقات بدقة.'].filter(Boolean).join('\n\n');
     const currentImages = attachedImages.map(({ base64, mimeType }) => ({ base64, mimeType }));
     const previewUrls = attachedImages.map((img) => img.previewUrl);
 
@@ -575,8 +614,18 @@ export default function XerifCommandCenter() {
     URL.revokeObjectURL(url);
   };
 
+  const handleOpenSnippetInStudio = (snippetObj) => {
+    setArtifacts((prev) => {
+      const exists = prev.some((a) => a.code === snippetObj.code);
+      return exists ? prev : [...prev, snippetObj];
+    });
+    setShowArtifacts(true);
+  };
+
+  const showSlashMenu = input.startsWith('/') && !input.includes(' ') && input.length <= 12;
+
   return (
-    <div className="flex h-screen overflow-hidden bg-obsidian-950">
+    <div className="flex h-screen overflow-hidden bg-obsidian-950 text-slate-100">
       {/* 1. الشريط الجانبي القابل للطي */}
       <Sidebar
         isOpen={sidebarOpen}
@@ -599,14 +648,14 @@ export default function XerifCommandCenter() {
       />
 
       {/* 2. منطقة العمل الرئيسية */}
-      <main className="flex-1 flex flex-col min-w-0">
-        {/* الشريط العلوي المتكامل */}
-        <header className="h-16 px-4 border-b border-obsidian-700/70 bg-obsidian-900/75 backdrop-blur flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+      <main className="flex-1 flex flex-col min-w-0 relative">
+        {/* الشريط العلوي المتوازن */}
+        <header className="h-15 py-2.5 px-5 border-b border-obsidian-800/80 bg-obsidian-950/85 backdrop-blur-md flex items-center justify-between gap-3 z-10">
+          <div className="flex items-center gap-3 min-w-0">
             {!sidebarOpen && (
               <button
                 onClick={() => setSidebarOpen(true)}
-                className="p-2 rounded-xl bg-obsidian-850 hover:bg-obsidian-800 border border-obsidian-700 text-slate-300"
+                className="p-2 rounded-xl bg-obsidian-900 hover:bg-obsidian-850 border border-obsidian-700/70 text-slate-300 transition"
                 title="فتح القائمة الجانبية"
               >
                 <PanelRightOpen className="w-4 h-4" />
@@ -614,25 +663,27 @@ export default function XerifCommandCenter() {
             )}
 
             <div className="min-w-0">
-              <div className="text-sm font-bold text-white truncate max-w-[220px]">{sessionTitle}</div>
+              <div className="text-sm font-bold text-white truncate max-w-[230px]">{sessionTitle}</div>
               <button
                 onClick={handleChangeWorkspace}
                 dir="ltr"
-                className="text-[11px] font-mono text-slate-400 hover:text-cyan-300 flex items-center gap-1 truncate max-w-[220px]"
+                className="text-[11px] font-mono text-slate-400 hover:text-cyan-300 flex items-center gap-1 truncate max-w-[230px] transition"
                 title="تغيير مسار مجلد العمل"
               >
-                <FolderGit2 className="w-3 h-3 shrink-0" />
+                <FolderGit2 className="w-3 h-3 shrink-0 text-cyan-500/80" />
                 <span className="truncate">{workspacePath}</span>
               </button>
             </div>
           </div>
 
           {/* أزرار التوجيه الثلاثة */}
-          <div className="flex items-center gap-1 bg-obsidian-950 p-1 rounded-xl border border-obsidian-700/70">
+          <div className="flex items-center gap-1 bg-obsidian-900/90 p-1 rounded-xl border border-obsidian-800">
             <button
               onClick={() => handleModeChange('auto')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
-                routerMode === 'auto' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                routerMode === 'auto'
+                  ? 'bg-gradient-to-l from-blue-600 to-cyan-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
               <Sparkles className="w-3.5 h-3.5" /> هجين ذكي (Auto)
@@ -640,7 +691,9 @@ export default function XerifCommandCenter() {
             <button
               onClick={() => handleModeChange('local')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
-                routerMode === 'local' ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-white'
+                routerMode === 'local'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
               <Cpu className="w-3.5 h-3.5" /> محلي RTX 2060
@@ -648,7 +701,9 @@ export default function XerifCommandCenter() {
             <button
               onClick={() => handleModeChange('cloud')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
-                routerMode === 'cloud' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-white'
+                routerMode === 'cloud'
+                  ? 'bg-cyan-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
               <Cloud className="w-3.5 h-3.5" /> سحابي فائق
@@ -657,21 +712,21 @@ export default function XerifCommandCenter() {
 
           {/* أزرار الأمان والتصدير واستوديو الأكواد */}
           <div className="flex items-center gap-2">
-            <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer bg-obsidian-850 px-3 py-1.5 rounded-xl border border-obsidian-700/60">
+            <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer bg-obsidian-900/80 hover:bg-obsidian-850 px-3 py-1.5 rounded-xl border border-obsidian-800 transition">
               <input
                 type="checkbox"
                 checked={autoApprove}
                 onChange={(e) => setAutoApprove(e.target.checked)}
-                className="accent-emerald-500"
+                className="accent-emerald-500 rounded"
               />
               <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span className="hidden xl:inline">تنفيذ تلقائي للأوامر</span>
+              <span className="hidden xl:inline">تنفيذ تلقائي</span>
             </label>
 
             <button
-              onClick={() => handleExportSession(sessionId, 'md')}
-              className="px-3 py-1.5 rounded-xl bg-obsidian-850 hover:bg-obsidian-800 border border-obsidian-700/60 text-xs text-slate-300 flex items-center gap-1.5 transition"
-              title="تصدير الجلسة"
+              onClick={() => setExportModalOpen(true)}
+              className="px-3 py-1.5 rounded-xl bg-obsidian-900/80 hover:bg-obsidian-850 border border-obsidian-800 text-xs text-slate-300 flex items-center gap-1.5 transition"
+              title="تصدير ومزامنة الجلسة (Gemini / Claude / PDF)"
             >
               <Download className="w-3.5 h-3.5 text-cyan-400" />
               <span className="hidden md:inline">تصدير الجلسة</span>
@@ -679,7 +734,11 @@ export default function XerifCommandCenter() {
 
             <button
               onClick={() => setShowArtifacts(!showArtifacts)}
-              className="px-3 py-1.5 rounded-xl bg-cyan-600/20 text-cyan-300 border border-cyan-500/40 text-xs font-semibold flex items-center gap-1.5 hover:bg-cyan-600/30 transition"
+              className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition ${
+                showArtifacts
+                  ? 'bg-cyan-500/25 text-cyan-200 border-cyan-400/50'
+                  : 'bg-cyan-600/15 text-cyan-300 border-cyan-500/30 hover:bg-cyan-600/25'
+              }`}
             >
               <Code2 className="w-4 h-4" />
               <span>استوديو الأكواد ({artifacts.length})</span>
@@ -687,65 +746,108 @@ export default function XerifCommandCenter() {
           </div>
         </header>
 
-        {/* ساحة المحادثة */}
-        <div className="flex-1 overflow-y-auto px-6 py-6 space-y-6">
-          {messages.length === 0 && !isRunning && (
-            <div className="max-w-3xl mx-auto py-10 space-y-8">
-              <div className="text-center space-y-3">
-                <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center shadow-xl shadow-blue-600/20">
-                  <Sparkles className="w-8 h-8 text-white" />
+        {/* ساحة المحادثة بتصميم تحريري نظيف (Claude / Gemini Style) */}
+        <div className="flex-1 overflow-y-auto px-4 md:px-8 py-8">
+          <div className="max-w-3xl mx-auto space-y-8">
+            {messages.length === 0 && !isRunning && (
+              <div className="py-10 space-y-8 animate-message-in">
+                <div className="text-center space-y-3">
+                  <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-blue-600 via-cyan-500 to-teal-400 p-[1px] shadow-2xl shadow-cyan-500/15">
+                    <div className="w-full h-full rounded-2xl bg-obsidian-950 flex items-center justify-center">
+                      <Sparkles className="w-8 h-8 text-cyan-400" />
+                    </div>
+                  </div>
+                  <h2 className="text-2xl font-bold tracking-tight text-white">
+                    مرحباً بك في <span className="text-transparent bg-clip-text bg-gradient-to-l from-cyan-400 to-blue-400">XERIF-AI AGENT</span>
+                  </h2>
+                  <p className="text-sm text-slate-400 max-w-lg mx-auto leading-relaxed">
+                    وكيلك الهندسي المستقل بمعالجة هجينة وذاكرة دلالية. اختر مساراً سريعاً أو اكتب <code className="text-cyan-300 font-mono">/</code> للأوامر المختصرة:
+                  </p>
                 </div>
-                <h2 className="text-2xl font-bold text-white">أهلاً بك في XERIF-AI AGENT</h2>
-                <p className="text-sm text-slate-400 max-w-xl mx-auto leading-relaxed">
-                  وكيلك الهندسي المستقل. ابدأ بأحد المسارات السريعة أدناه أو اكتب أمرك مباشرة:
-                </p>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {STARTER_CARDS.map((card, i) => (
+                    <button
+                      key={i}
+                      onClick={() => setInput(card.prompt)}
+                      className="group p-4 rounded-2xl bg-obsidian-900/60 hover:bg-obsidian-900 border border-obsidian-800 hover:border-cyan-500/40 text-start transition-all duration-200 space-y-1.5"
+                    >
+                      <div className="text-sm font-bold text-slate-100 group-hover:text-cyan-300 transition-colors flex items-center justify-between">
+                        <span>{card.title}</span>
+                        <Zap className="w-3.5 h-3.5 text-slate-600 group-hover:text-cyan-400 transition-colors" />
+                      </div>
+                      <div className="text-xs text-slate-400 leading-relaxed">{card.desc}</div>
+                    </button>
+                  ))}
+                </div>
               </div>
+            )}
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {STARTER_CARDS.map((card, i) => (
-                  <button
-                    key={i}
-                    onClick={() => setInput(card.prompt)}
-                    className="p-4 rounded-2xl bg-obsidian-900/90 hover:bg-obsidian-850 border border-obsidian-700/80 hover:border-blue-500/50 text-right transition space-y-1.5"
-                  >
-                    <div className="text-sm font-bold text-cyan-300">{card.title}</div>
-                    <div className="text-xs text-slate-400 leading-relaxed">{card.desc}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+            {messages.map((msg, index) => {
+              const isUser = msg.role === 'user';
+              const msgBlocks = !isUser ? extractArtifactsFromMessage(msg) : [];
 
-          {messages.map((msg, index) => {
-            const msgBlocks = msg.role === 'assistant' ? extractArtifactsFromMessage(msg) : [];
+              if (isUser) {
+                return (
+                  <div key={index} className="group flex flex-col items-start animate-message-in">
+                    <div className="max-w-[85%] md:max-w-[78%] rounded-2xl rounded-tr-sm bg-obsidian-850/95 border border-obsidian-700/70 px-4 py-3.5 shadow-md">
+                      {Array.isArray(msg.images) && msg.images.length > 0 && (
+                        <div className="flex flex-wrap gap-2 mb-2.5">
+                          {msg.images.map((src, i) => (
+                            <img
+                              key={i}
+                              src={src}
+                              alt="attachment"
+                              className="w-24 h-24 object-cover rounded-xl border border-obsidian-700"
+                            />
+                          ))}
+                        </div>
+                      )}
 
-            return (
-              <div
-                key={index}
-                className={`group max-w-4xl mx-auto flex flex-col ${
-                  msg.role === 'user' ? 'items-start' : 'items-end'
-                }`}
-              >
-                <div
-                  className={`w-full rounded-2xl p-4 ${
-                    msg.role === 'user'
-                      ? 'bg-obsidian-850 border border-obsidian-700/80 text-slate-100'
-                      : 'bg-obsidian-900 border border-blue-500/20 text-slate-100 shadow-lg'
-                  }`}
-                >
-                  {/* شريط المعلومات العلوي */}
-                  <div className="flex items-center justify-between mb-2.5 gap-2">
-                    <span className="text-xs font-bold text-cyan-400">
-                      {msg.role === 'user' ? 'أنت' : 'XERIF-AI AGENT'}
-                    </span>
+                      {editingMsgIdx === index ? (
+                        <div className="space-y-2.5 min-w-[280px] sm:min-w-[420px]">
+                          <textarea
+                            rows={3}
+                            dir="auto"
+                            value={editingMsgText}
+                            onChange={(e) => setEditingMsgText(e.target.value)}
+                            className="w-full p-2.5 rounded-xl bg-obsidian-950 border border-cyan-500 text-sm text-slate-100 focus:outline-none leading-relaxed"
+                          />
+                          <div className="flex items-center justify-end gap-2 text-xs">
+                            <button
+                              onClick={() => setEditingMsgIdx(null)}
+                              className="px-3 py-1.5 rounded-lg bg-obsidian-800 hover:bg-obsidian-700 text-slate-300 transition"
+                            >
+                              إلغاء
+                            </button>
+                            <button
+                              onClick={() => handleEditResend(index)}
+                              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold transition"
+                            >
+                              حفظ وإعادة إرسال
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div dir="auto" className="text-[15px] leading-[1.75] text-slate-100 whitespace-pre-wrap break-words">
+                          {msg.content}
+                        </div>
+                      )}
+                    </div>
 
-                    {msg.role === 'user' ? (
-                      <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition">
+                    {/* أدوات رسالة المستخدم تظهر بنعومة عند التمرير */}
+                    {editingMsgIdx !== index && (
+                      <div className="mt-1.5 px-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity text-[11px] text-slate-400">
                         <button
                           onClick={() => handleCopyText(msg.content, index)}
-                          className="px-2 py-1 rounded-lg hover:bg-obsidian-800 text-[11px] text-slate-300 flex items-center gap-1"
+                          className="px-2 py-1 rounded-md hover:bg-obsidian-850 hover:text-slate-200 flex items-center gap-1 transition"
+                          title="نسخ الرسالة"
                         >
-                          {copiedMsgIdx === index ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                          {copiedMsgIdx === index ? (
+                            <Check className="w-3 h-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
                           <span>نسخ</span>
                         </button>
                         <button
@@ -753,256 +855,257 @@ export default function XerifCommandCenter() {
                             setEditingMsgIdx(index);
                             setEditingMsgText(msg.content);
                           }}
-                          className="px-2 py-1 rounded-lg hover:bg-obsidian-800 text-[11px] text-slate-300 flex items-center gap-1"
+                          className="px-2 py-1 rounded-md hover:bg-obsidian-850 hover:text-cyan-300 flex items-center gap-1 transition"
+                          title="تعديل وإعادة إرسال"
                         >
-                          <Pencil className="w-3.5 h-3.5 text-blue-400" />
-                          <span>تعديل وإعادة إرسال</span>
+                          <Pencil className="w-3 h-3" />
+                          <span>تعديل</span>
                         </button>
                       </div>
-                    ) : (
+                    )}
+                  </div>
+                );
+              }
+
+              // إجابة الوكيل بتصميم مفتوح وأنيق مثل Claude و Gemini
+              return (
+                <div key={index} className="group flex items-start gap-3.5 animate-message-in">
+                  {/* أيقونة الوكيل الجانبية */}
+                  <div className="mt-1 shrink-0 w-8 h-8 rounded-xl bg-gradient-to-br from-blue-600/20 to-cyan-500/20 border border-cyan-500/35 flex items-center justify-center shadow-sm">
+                    <Bot className="w-4 h-4 text-cyan-400" />
+                  </div>
+
+                  {/* عمود المحتوى التحريري */}
+                  <div className="flex-1 min-w-0 space-y-2.5">
+                    {/* ترويسة خفيفة بمعلومات النموذج وسرعة الاستجابة */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold tracking-wide text-slate-200">XERIF-AI</span>
                         {msg.meta?.model && (
                           <span
                             dir="ltr"
-                            className="text-[11px] font-mono px-2 py-0.5 rounded bg-obsidian-950 text-slate-400 border border-obsidian-800"
+                            className="text-[10.5px] font-mono px-2 py-0.5 rounded-full bg-obsidian-900 text-slate-400 border border-obsidian-800 flex items-center gap-1"
                           >
+                            <Layers className="w-2.5 h-2.5 text-cyan-500" />
                             {msg.meta.model}
                           </span>
                         )}
                         {msg.meta?.durationMs > 0 && (
-                          <span dir="ltr" className="text-[11px] font-mono text-slate-500">
+                          <span dir="ltr" className="text-[10.5px] font-mono text-slate-500">
                             {(msg.meta.durationMs / 1000).toFixed(1)}s
                           </span>
                         )}
-                        {msgBlocks.length > 0 && (
-                          <button
-                            onClick={() => {
-                              setArtifacts(msgBlocks);
-                              setShowArtifacts(true);
-                            }}
-                            className="px-2 py-0.5 rounded-lg bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[11px] flex items-center gap-1"
-                          >
-                            <Code2 className="w-3 h-3" />
-                            <span>فتح في استوديو الأكواد ({msgBlocks.length})</span>
-                          </button>
-                        )}
                       </div>
+
+                      {msgBlocks.length > 0 && (
+<button
+  onClick={() => {
+    const nextState = !showArtifacts;
+    setShowArtifacts(nextState);
+    if (nextState) setSidebarOpen(false);
+  }}
+  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition shrink-0 ${
+    showArtifacts
+      ? 'bg-cyan-500/25 text-cyan-200 border-cyan-400/50'
+      : 'bg-cyan-600/15 text-cyan-300 border-cyan-500/30 hover:bg-cyan-600/25'
+  }`}
+>
+  <Code2 className="w-4 h-4" />
+  <span>استوديو الأكواد ({artifacts.length})</span>
+</button>
+
+
+                      )}
+                    </div>
+
+                    {/* خطوات التنفيذ المستقلة (قابلة للطي) */}
+                    {msg.executionSteps && msg.executionSteps.length > 0 && (
+                      <ExecutionTimeline steps={msg.executionSteps} />
                     )}
-                  </div>
 
-                  {/* الصور المرفقة في رسالة المستخدم */}
-                  {Array.isArray(msg.images) && msg.images.length > 0 && (
-                    <div className="flex flex-wrap gap-2 mb-2.5">
-                      {msg.images.map((src, i) => (
-                        <img key={i} src={src} alt="attachment" className="w-24 h-24 object-cover rounded-xl border border-obsidian-700" />
-                      ))}
-                    </div>
-                  )}
+                    {/* المحتوى المنسّق بالكامل (Markdown + RTL/LTR + Tables + Code Blocks) */}
+                    <MarkdownRenderer
+                      content={msg.content}
+                      onOpenInStudio={handleOpenSnippetInStudio}
+                    />
 
-                  {/* سجل التنفيذ المستقل */}
-                  {msg.executionSteps && msg.executionSteps.length > 0 && (
-                    <ExecutionTimeline steps={msg.executionSteps} />
-                  )}
-
-                  {/* محتوى الرسالة أو محرر التعديل */}
-                  {editingMsgIdx === index ? (
-                    <div className="space-y-2">
-                      <textarea
-                        rows={3}
-                        value={editingMsgText}
-                        onChange={(e) => setEditingMsgText(e.target.value)}
-                        className="w-full p-2.5 rounded-xl bg-obsidian-950 border border-blue-500 text-sm text-slate-100 focus:outline-none"
-                      />
-                      <div className="flex items-center justify-end gap-2 text-xs">
-                        <button
-                          onClick={() => setEditingMsgIdx(null)}
-                          className="px-3 py-1.5 rounded-lg bg-obsidian-800 text-slate-300"
-                        >
-                          إلغاء
-                        </button>
-                        <button
-                          onClick={() => handleEditResend(index)}
-                          className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold"
-                        >
-                          حفظ وإعادة إرسال
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="text-sm leading-relaxed whitespace-pre-wrap">{msg.content}</div>
-                  )}
-
-                  {/* شريط أدوات Gemini السفلي على كل رد للوكيل */}
-                  {msg.role === 'assistant' && (
-                    <div className="mt-3 pt-2.5 border-t border-obsidian-800/80 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                    {/* شريط الإجراءات السفلي المدمج (Icon-First Toolbar مثل Gemini & Claude) */}
+                    <div className="pt-2 flex flex-wrap items-center gap-1 text-slate-400">
                       <button
                         onClick={() => handleCopyText(msg.content, index)}
-                        className="px-2 py-1 rounded-lg hover:bg-obsidian-850 hover:text-white flex items-center gap-1 transition"
+                        className="p-1.5 rounded-lg hover:bg-obsidian-850 hover:text-white flex items-center gap-1 text-[11px] transition"
+                        title="نسخ الرد كاملاً"
                       >
-                        {copiedMsgIdx === index ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>نسخ الرد</span>
+                        {copiedMsgIdx === index ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            <span className="text-emerald-400">تم النسخ</span>
+                          </>
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
                       </button>
 
                       <button
                         onClick={() => handleSpeakToggle(msg.content, index)}
-                        className="px-2 py-1 rounded-lg hover:bg-obsidian-850 hover:text-cyan-300 flex items-center gap-1 transition"
+                        className={`p-1.5 rounded-lg hover:bg-obsidian-850 transition ${
+                          speakingIdx === index ? 'text-rose-400 bg-rose-500/10' : 'hover:text-cyan-300'
+                        }`}
+                        title={speakingIdx === index ? 'إيقاف القراءة الصوتية' : 'قراءة صوتية'}
                       >
-                        {speakingIdx === index ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5" />}
-                        <span>{speakingIdx === index ? 'إيقاف الصوت' : 'قراءة صوتية'}</span>
+                        {speakingIdx === index ? (
+                          <VolumeX className="w-3.5 h-3.5" />
+                        ) : (
+                          <Volume2 className="w-3.5 h-3.5" />
+                        )}
                       </button>
 
                       <button
                         onClick={() => handleRegenerateResponse(index)}
-                        className="px-2 py-1 rounded-lg hover:bg-obsidian-850 hover:text-blue-300 flex items-center gap-1 transition"
+                        className="p-1.5 rounded-lg hover:bg-obsidian-850 hover:text-blue-300 transition"
+                        title="إعادة توليد الإجابة"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        <span>إعادة التوليد</span>
                       </button>
 
+                      <div className="h-3.5 w-[1px] bg-obsidian-800 mx-1" />
+
                       <button
-                        onClick={() =>
+                        onClick={() => {
+                          setFeedbackGiven((prev) => ({ ...prev, [index]: 'up' }));
                           saveMemoryFact({
                             key: `positive_feedback_${Date.now()}`,
                             content: `أسلوب إجابة مفضل لدى المستخدم: ${msg.content.slice(0, 220)}`,
                             category: 'preference',
                             importance: 7,
-                          })
-                        }
-                        className="px-2 py-1 rounded-lg hover:bg-obsidian-850 hover:text-emerald-400 flex items-center gap-1 transition"
+                          });
+                        }}
+                        className={`p-1.5 rounded-lg hover:bg-obsidian-850 transition ${
+                          feedbackGiven[index] === 'up' ? 'text-emerald-400 bg-emerald-500/10' : 'hover:text-emerald-400'
+                        }`}
+                        title="إجابة مفيدة (حفظ التفضيل في الذاكرة)"
                       >
                         <ThumbsUp className="w-3.5 h-3.5" />
-                        <span>مفيد</span>
                       </button>
 
                       <button
-                        onClick={() =>
-                          handleRegenerateResponse(index, 'الرد السابق غير دقيق أو ناقص، راجع التفاصيل وقدّم إجابة أدق.')
-                        }
-                        className="px-2 py-1 rounded-lg hover:bg-obsidian-850 hover:text-amber-400 flex items-center gap-1 transition"
+                        onClick={() => {
+                          setFeedbackGiven((prev) => ({ ...prev, [index]: 'down' }));
+                          handleRegenerateResponse(index, 'الرد السابق غير دقيق أو ناقص، راجع التفاصيل وقدّم إجابة أدق.');
+                        }}
+                        className={`p-1.5 rounded-lg hover:bg-obsidian-850 transition ${
+                          feedbackGiven[index] === 'down' ? 'text-amber-400 bg-amber-500/10' : 'hover:text-amber-400'
+                        }`}
+                        title="غير دقيق (إعادة التوليد مع تحسين)"
                       >
                         <ThumbsDown className="w-3.5 h-3.5" />
-                        <span>غير دقيق</span>
                       </button>
 
                       <button
                         onClick={() => handleDownloadSingleMarkdown(msg.content, index)}
-                        className="px-2 py-1 rounded-lg hover:bg-obsidian-850 hover:text-slate-200 flex items-center gap-1 transition"
+                        className="p-1.5 rounded-lg hover:bg-obsidian-850 hover:text-slate-200 transition"
+                        title="تحميل الرد كملف Markdown"
                       >
                         <FileDown className="w-3.5 h-3.5" />
-                        <span>تحميل كملف Markdown</span>
                       </button>
                     </div>
-                  )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {(isRunning || pendingApproval) && (
+              <div className="flex items-start gap-3.5 animate-message-in">
+                <div className="mt-1 shrink-0 w-8 h-8 rounded-xl bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center">
+                  <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <ExecutionTimeline
+                    liveEvents={liveEvents}
+                    pendingApproval={pendingApproval}
+                    onApproveAction={handleApprovalDecision}
+                    isRunning={isRunning}
+                  />
                 </div>
               </div>
-            );
-          })}
+            )}
 
-          {(isRunning || pendingApproval) && (
-            <div className="max-w-4xl mx-auto">
-              <ExecutionTimeline
-                liveEvents={liveEvents}
-                pendingApproval={pendingApproval}
-                onApproveAction={handleApprovalDecision}
-                isRunning={isRunning}
-              />
-            </div>
-          )}
-
-          <div ref={chatEndRef} />
+            <div ref={chatEndRef} className="h-4" />
+          </div>
         </div>
 
-        {/* شريط الإدخال العائم بمستوى Gemini */}
-        <div className="p-4 border-t border-obsidian-700/70 bg-obsidian-900/90">
-          <form onSubmit={handleSend} className="max-w-4xl mx-auto space-y-2">
-            {(attachedImages.length > 0 || attachedTextFiles.length > 0) && (
-              <div className="flex flex-wrap items-center gap-2 pb-1">
-                {attachedImages.map((img, i) => (
-                  <div key={`img-${i}`} className="relative">
-                    <img
-                      src={img.previewUrl}
-                      alt={img.name}
-                      className="w-16 h-16 object-cover rounded-xl border border-cyan-500/50"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setAttachedImages((prev) => prev.filter((_, idx) => idx !== i))}
-                      className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-600 text-white text-xs flex items-center justify-center"
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-                {attachedTextFiles.map((file, i) => (
-                  <div
-                    key={`file-${i}`}
-                    className="px-2.5 py-1.5 rounded-xl bg-obsidian-850 border border-obsidian-700 text-xs text-cyan-300 flex items-center gap-2"
+        {/* شريط الإدخال العائم بمستوى Gemini و Claude */}
+        <div className="px-4 pb-4 pt-2 bg-gradient-to-t from-obsidian-950 via-obsidian-950 to-transparent">
+          <form onSubmit={handleSend} className="max-w-3xl mx-auto relative">
+            {/* قائمة الأوامر المختصرة عند كتابة / */}
+            {showSlashMenu && (
+              <div className="absolute bottom-full mb-2 right-0 left-0 bg-obsidian-900 border border-obsidian-700 rounded-2xl shadow-2xl p-1.5 z-20">
+                <div className="px-3 py-1 text-[11px] font-semibold text-slate-400">أوامر سريعة</div>
+                {SLASH_COMMANDS.filter((c) => c.cmd.startsWith(input)).map((item) => (
+                  <button
+                    key={item.cmd}
+                    type="button"
+                    onClick={() => {
+                      setInput(item.cmd);
+                      textareaRef.current?.focus();
+                    }}
+                    className="w-full px-3 py-2 rounded-xl hover:bg-obsidian-850 flex items-center justify-between text-start transition"
                   >
-                    <span dir="ltr" className="font-mono">{file.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => setAttachedTextFiles((prev) => prev.filter((_, idx) => idx !== i))}
-                      className="text-rose-400 hover:text-rose-300"
-                    >
-                      ×
-                    </button>
-                  </div>
+                    <div>
+                      <span dir="ltr" className="font-mono text-xs font-bold text-cyan-400">
+                        {item.cmd.trim()}
+                      </span>
+                      <span className="mx-2 text-xs font-semibold text-slate-200">{item.label}</span>
+                    </div>
+                    <span className="text-[11px] text-slate-400">{item.desc}</span>
+                  </button>
                 ))}
               </div>
             )}
 
-            <div className="flex items-end gap-1.5 bg-obsidian-950 border border-obsidian-700 focus-within:border-blue-500 rounded-2xl p-2 transition">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,.js,.jsx,.ts,.tsx,.py,.json,.md,.txt,.css,.html"
-                multiple
-                onChange={handleFileSelect}
-                className="hidden"
-              />
+            <div className="bg-obsidian-900/95 border border-obsidian-700/90 focus-within:border-cyan-500/70 focus-within:shadow-lg focus-within:shadow-cyan-500/5 rounded-2xl p-2.5 transition-all">
+              {/* معاينة المرفقات */}
+              {(attachedImages.length > 0 || attachedTextFiles.length > 0) && (
+                <div className="flex flex-wrap items-center gap-2 pb-2.5 mb-2 border-b border-obsidian-800">
+                  {attachedImages.map((img, i) => (
+                    <div key={`img-${i}`} className="relative group">
+                      <img
+                        src={img.previewUrl}
+                        alt={img.name}
+                        className="w-14 h-14 object-cover rounded-xl border border-cyan-500/50"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setAttachedImages((prev) => prev.filter((_, idx) => idx !== i))}
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-600 text-white text-xs flex items-center justify-center shadow"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                  {attachedTextFiles.map((file, i) => (
+                    <div
+                      key={`file-${i}`}
+                      className="px-2.5 py-1.5 rounded-xl bg-obsidian-850 border border-obsidian-700 text-xs text-cyan-300 flex items-center gap-2"
+                    >
+                      <span dir="ltr" className="font-mono">
+                        {file.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAttachedTextFiles((prev) => prev.filter((_, idx) => idx !== i))}
+                        className="text-rose-400 hover:text-rose-300"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
 
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="p-2.5 rounded-xl hover:bg-obsidian-850 text-slate-400 hover:text-cyan-400 transition"
-                title="إرفاق صورة أو ملف"
-              >
-                <Paperclip className="w-5 h-5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={handleEnhancePrompt}
-                disabled={!input.trim() || isEnhancing}
-                className="p-2.5 rounded-xl hover:bg-obsidian-850 text-slate-400 hover:text-amber-400 disabled:opacity-40 transition"
-                title="تحسين البرومبت"
-              >
-                {isEnhancing ? <Loader2 className="w-5 h-5 animate-spin text-amber-400" /> : <Wand2 className="w-5 h-5" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={toggleLiveDictation}
-                className={`p-2.5 rounded-xl transition ${
-                  isDictating
-                    ? 'bg-rose-600/20 text-rose-400 animate-pulse'
-                    : 'hover:bg-obsidian-850 text-slate-400 hover:text-emerald-400'
-                }`}
-                title="إدخال صوتي مباشر"
-              >
-                <Mic className="w-5 h-5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setVoiceOpen(true)}
-                className="p-2.5 rounded-xl hover:bg-obsidian-850 text-slate-400 hover:text-purple-400 transition"
-                title="جلسة حوار صوتية كاملة (Whisper + EdgeTTS)"
-              >
-                <AudioLines className="w-5 h-5" />
-              </button>
-
+              {/* حقل النص المتمدد */}
               <textarea
+                ref={textareaRef}
                 rows={1}
                 dir="auto"
                 value={input}
@@ -1014,38 +1117,104 @@ export default function XerifCommandCenter() {
                     handleSend();
                   }
                 }}
-                placeholder="اكتب أمرك هنا... (Enter للإرسال، Shift+Enter لسطر جديد، Ctrl+V للصق صورة)"
-                className="flex-1 bg-transparent border-0 focus:outline-none text-sm text-slate-100 placeholder-slate-500 py-2 px-2 resize-none max-h-40"
+                placeholder="اكتب أمرك الهندسي هنا أو ابدأ بـ / للأوامر السريعة..."
+                className="w-full bg-transparent border-0 focus:outline-none text-[15px] leading-relaxed text-slate-100 placeholder-slate-500 px-2 py-1 resize-none max-h-[200px]"
               />
 
-              {isRunning ? (
-                <button
-                  type="button"
-                  onClick={handleStopGeneration}
-                  className="px-3.5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 transition shadow-md shadow-rose-600/20"
-                  title="إيقاف التوليد"
-                >
-                  <Square className="w-4 h-4" />
-                  <span>إيقاف التوليد</span>
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={!input.trim() && attachedImages.length === 0 && attachedTextFiles.length === 0}
-                  className="p-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white transition shadow-md shadow-blue-600/20"
-                  title="إرسال"
-                >
-                  <Send className="w-5 h-5" />
-                </button>
-              )}
+              {/* شريط الأدوات السفلي داخل صندوق الإدخال */}
+              <div className="flex items-center justify-between pt-1.5 mt-1 border-t border-obsidian-800/60">
+                <div className="flex items-center gap-1">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,.js,.jsx,.ts,.tsx,.py,.json,.md,.txt,.css,.html"
+                    multiple
+                    onChange={handleFileSelect}
+                    className="hidden"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="p-2 rounded-xl hover:bg-obsidian-850 text-slate-400 hover:text-cyan-400 transition"
+                    title="إرفاق صورة أو ملف برمجي"
+                  >
+                    <Paperclip className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleEnhancePrompt}
+                    disabled={!input.trim() || isEnhancing}
+                    className="p-2 rounded-xl hover:bg-obsidian-850 text-slate-400 hover:text-amber-400 disabled:opacity-40 transition"
+                    title="تحسين وصياغة البرومبت بالذكاء الاصطناعي"
+                  >
+                    {isEnhancing ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                    ) : (
+                      <Wand2 className="w-4 h-4" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={toggleLiveDictation}
+                    className={`p-2 rounded-xl transition ${
+                      isDictating
+                        ? 'bg-rose-600/20 text-rose-400 animate-pulse'
+                        : 'hover:bg-obsidian-850 text-slate-400 hover:text-emerald-400'
+                    }`}
+                    title="إملاء صوتي مباشر"
+                  >
+                    <Mic className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setVoiceOpen(true)}
+                    className="p-2 rounded-xl hover:bg-obsidian-850 text-slate-400 hover:text-purple-400 transition"
+                    title="جلسة حوار صوتية كاملة (Whisper + EdgeTTS)"
+                  >
+                    <AudioLines className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="hidden sm:inline text-[11px] text-slate-500">
+                    Shift + Enter لسطر جديد
+                  </span>
+
+                  {isRunning ? (
+                    <button
+                      type="button"
+                      onClick={handleStopGeneration}
+                      className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 transition shadow-md shadow-rose-600/20"
+                      title="إيقاف التوليد"
+                    >
+                      <Square className="w-3.5 h-3.5" />
+                      <span>إيقاف</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={!input.trim() && attachedImages.length === 0 && attachedTextFiles.length === 0}
+                      className="p-2 rounded-xl bg-gradient-to-l from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 disabled:opacity-35 text-white transition shadow-md shadow-cyan-600/20"
+                      title="إرسال"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           </form>
         </div>
       </main>
 
-      {/* 3. لوحة الأكواد القابلة لتغيير الحجم */}
+      {/* 3. لوحة استوديو الأكواد */}
       {showArtifacts && (
         <ArtifactsPanel
+          isOpen={showArtifacts}
           artifacts={artifacts}
           modifiedFiles={modifiedFiles}
           workspacePath={workspacePath}
@@ -1053,83 +1222,26 @@ export default function XerifCommandCenter() {
         />
       )}
 
-      {/* نافذة استيراد رابط محادثة */}
-      {importModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-obsidian-900 border border-obsidian-700 p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-cyan-300 font-bold text-sm">
-                <Link2 className="w-4 h-4" />
-                <span>استيراد محادثة مُشاركة (Gemini / ChatGPT)</span>
-              </div>
-              <button
-                onClick={() => !importingUrl && setImportModalOpen(false)}
-                className="p-1.5 rounded-lg hover:bg-obsidian-800 text-slate-400"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleImportSubmit} className="space-y-3 text-xs">
-              <p className="text-slate-400 leading-relaxed">
-                الصق رابط المشاركة العام وسيستخرج المتصفح الخفي المحادثة ويعطيها عنواناً عربياً ذكياً ويفهرسها في الذاكرة:
-              </p>
-              <input
-                type="url"
-                dir="ltr"
-                required
-                value={sharedUrlInput}
-                onChange={(e) => setSharedUrlInput(e.target.value)}
-                placeholder="https://share.gemini.google/..."
-                className="w-full px-3.5 py-2.5 rounded-xl bg-obsidian-950 border border-obsidian-700 focus:border-cyan-500 focus:outline-none text-slate-100 font-mono"
-              />
-
-              {importError && (
-                <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/40 text-rose-300">
-                  ⚠️ {importError}
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={importingUrl}
-                  onClick={() => setImportModalOpen(false)}
-                  className="px-3.5 py-2 rounded-xl bg-obsidian-850 hover:bg-obsidian-800 text-slate-300"
-                >
-                  إلغاء
-                </button>
-                <button
-                  type="submit"
-                  disabled={importingUrl || !sharedUrlInput.trim()}
-                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-semibold flex items-center gap-2"
-                >
-                  {importingUrl && <Loader2 className="w-4 h-4 animate-spin" />}
-                  <span>{importingUrl ? 'جاري الاستيراد...' : 'استيراد وفتح الجلسة'}</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* 4. النوافذ المنبثقة والأدراج الجانبية */}
+      <ExportModal
+        isOpen={exportModalOpen}
+        onClose={() => setExportModalOpen(false)}
+        sessionId={sessionId}
+        sessionTitle={sessionTitle}
+      />
 
       <VoiceModal
         isOpen={voiceOpen}
         onClose={() => setVoiceOpen(false)}
         sessionId={sessionId}
-        onVoiceTurnComplete={({ userText, assistantText, executionSteps }) => {
-          setMessages((prev) => [
-            ...prev,
-            { role: 'user', content: `🎤 ${userText}` },
-            { role: 'assistant', content: assistantText, executionSteps },
-          ]);
-        }}
+        onComplete={refreshHealthAndSessions}
       />
 
       <SystemDrawer
         activeTab={drawerTab}
         onClose={() => setDrawerTab(null)}
-        onRefreshHealth={refreshHealthAndSessions}
+        health={health}
+        onRefresh={refreshHealthAndSessions}
       />
 
       <SettingsModal
@@ -1137,6 +1249,58 @@ export default function XerifCommandCenter() {
         onClose={() => setSettingsOpen(false)}
         onSaved={refreshHealthAndSessions}
       />
+
+      {/* نافذة استيراد رابط محادثة مشتركة */}
+      {importModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-obsidian-900 border border-obsidian-700 rounded-2xl p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-cyan-300 font-bold text-sm">
+                <Link2 className="w-4 h-4" />
+                <span>استيراد محادثة مشتركة (Gemini / ChatGPT)</span>
+              </div>
+              <button
+                onClick={() => setImportModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-obsidian-800 text-slate-400"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleImportSubmit} className="space-y-3">
+              <input
+                type="url"
+                dir="ltr"
+                required
+                value={sharedUrlInput}
+                onChange={(e) => setSharedUrlInput(e.target.value)}
+                placeholder="[https://gemini.google.com/share/](https://gemini.google.com/share/)..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-obsidian-950 border border-obsidian-700 focus:border-cyan-500 text-sm text-slate-100 focus:outline-none font-mono"
+              />
+              {importError && <p className="text-xs text-rose-400">{importError}</p>}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setImportModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-obsidian-850 text-xs text-slate-300"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={importingUrl}
+                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white flex items-center gap-1.5"
+                >
+                  {importingUrl && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>استيراد وفهرسة</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+//Stop-Process -Name "ollama", "ollama app" -Force -ErrorAction SilentlyContinue
+//Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden  

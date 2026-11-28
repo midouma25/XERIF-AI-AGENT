@@ -1,5 +1,50 @@
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5050';
 
+
+export async function exportConversationFile(
+  sessionId,
+  format = 'gemini_zip',
+  includeSteps = true,
+  scope = 'single'
+) {
+  const params = new URLSearchParams({
+    format,
+    includeSteps: String(includeSteps),
+    scope,
+  });
+  const res = await fetch(
+    `${API_BASE}/api/agent/conversations/${encodeURIComponent(sessionId)}/export?${params}`
+  );
+
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData.error || 'فشل تصدير المحادثة');
+  }
+
+  if (format === 'pdf' || format === 'gemini_zip') {
+    const blob = await res.blob();
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+    const fallbackExt = format === 'pdf' ? 'pdf' : 'zip';
+    const filename = match ? decodeURIComponent(match[1]) : `${sessionId}.${fallbackExt}`;
+    return { success: true, isBinary: true, blob, filename };
+  }
+
+  return res.json();
+}
+
+export async function importConversationFromFile(filename, content) {
+  const res = await fetch(`${API_BASE}/api/agent/conversations/import-file`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename, content }),
+  });
+  return res.json();
+}
+
+
+
+
 export async function fetchSystemHealth() {
   const res = await fetch(`${API_BASE}/api/health`, { cache: 'no-store' });
   if (!res.ok) throw new Error('Backend offline');
@@ -43,13 +88,7 @@ export async function deleteConversationById(sessionId) {
   return res.json();
 }
 
-export async function exportConversationFile(sessionId, format = 'md') {
-  const res = await fetch(
-    `${API_BASE}/api/agent/conversations/${encodeURIComponent(sessionId)}/export?format=${format}`,
-    { cache: 'no-store' }
-  );
-  return res.json();
-}
+
 
 export async function truncateConversation(sessionId, fromIndex) {
   const res = await fetch(

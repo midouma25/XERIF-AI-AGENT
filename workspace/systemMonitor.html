@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>XERIF-AI | مراقب النظام 2026</title>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;600&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --card-bg: #1e293b;
+            --text-primary: #f8fafc;
+            --text-secondary: #94a3b8;
+            --accent-color: #38bdf8;
+            --success: #22c55e;
+            --warning: #f59e0b;
+            --danger: #ef4444;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'IBM Plex Sans Arabic', sans-serif;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-primary);
+            padding: 2rem;
+            line-height: 1.6;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        header {
+            text-align: center;
+            margin-bottom: 3rem;
+            border-bottom: 1px solid #334155;
+            padding-bottom: 1rem;
+        }
+
+        header h1 {
+            font-size: 2.5rem;
+            color: var(--accent-color);
+            margin-bottom: 0.5rem;
+        }
+
+        header p {
+            color: var(--text-secondary);
+        }
+
+        .dashboard-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 1.5rem;
+        }
+
+        .tier-card {
+            background: var(--card-bg);
+            border-radius: 12px;
+            padding: 1.5rem;
+            border: 1px solid #334155;
+            transition: transform 0.3s ease, border-color 0.3s ease;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .tier-card:hover {
+            transform: translateY(-5px);
+            border-color: var(--accent-color);
+        }
+
+        .tier-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 1rem;
+        }
+
+        .tier-name {
+            font-weight: 600;
+            font-size: 1.2rem;
+        }
+
+        .status-badge {
+            padding: 0.25rem 0.75rem;
+            border-radius: 20px;
+            font-size: 0.85rem;
+            font-weight: 600;
+        }
+
+        .status-online { background: rgba(34, 197, 94, 0.2); color: var(--success); }
+        .status-offline { background: rgba(239, 68, 68, 0.2); color: var(--danger); }
+
+        .tier-details {
+            margin-bottom: 1.5rem;
+        }
+
+        .detail-item {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 0.5rem;
+            font-size: 0.9rem;
+        }
+
+        .detail-label { color: var(--text-secondary); }
+
+        .latency-bar-container {
+            height: 8px;
+            background: #334155;
+            border-radius: 4px;
+            margin-top: 0.5rem;
+            overflow: hidden;
+        }
+
+        .latency-bar {
+            height: 100%;
+            width: 0%;
+            background: var(--accent-color);
+            transition: width 0.5s ease;
+        }
+
+        .actions {
+            display: flex;
+            gap: 0.5rem;
+        }
+
+        button {
+            flex: 1;
+            padding: 0.6rem;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: opacity 0.2s;
+            background: var(--accent-color);
+            color: var(--bg-color);
+        }
+
+        button:hover { opacity: 0.9; }
+        button:disabled { background: #475569; cursor: not-allowed; }
+
+        .log-section {
+            margin-top: 3rem;
+            background: #000;
+            padding: 1rem;
+            border-radius: 8px;
+            font-family: 'Courier New', Courier, monospace;
+            font-size: 0.85rem;
+            max-height: 200px;
+            overflow-y: auto;
+            border: 1px solid #334155;
+        }
+
+        .log-entry { margin-bottom: 0.25rem; }
+        .log-time { color: var(--text-secondary); margin-left: 10px; }
+        .log-msg { color: #fff; }
+
+        @keyframes pulse {
+            0% { opacity: 1; }
+            50% { opacity: 0.5; }
+            100% { opacity: 1; }
+        }
+
+        .simulating { animation: pulse 1s infinite; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <header>
+        <h1>XERIF-AI AGENT</h1>
+        <p>لوحة مراقبة طبقات الذكاء الاصطناعي - نظام التشغيل الذاتي 2026</p>
+    </header>
+
+    <div class="dashboard-grid" id="dashboard">
+        <!-- Tier: Ollama -->
+        <div class="tier-card" id="tier-ollama">
+            <div class="tier-header">
+                <span class="tier-name">Ollama (Local)</span>
+                <span class="status-badge status-online">متصل</span>
+            </div>
+            <div class="tier-details">
+                <div class="detail-item">
+                    <span class="detail-label">العتاد:</span>
+                    <span>RTX 2060 (6GB VRAM)</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">زمن الاستجابة:</span>
+                    <span class="latency-val">0ms</span>
+                </div>
+                <div class="latency-bar-container">
+                    <div class="latency-bar"></div>
+                </div>
+            </div>
+            <div class="actions">
+                <button onclick="simulateTest('ollama', 1500, 3500)">اختبار الاستجابة</button>
+            </div>
+        </div>
+
+        <!-- Tier: Gemini -->
+        <div class="tier-card" id="tier-gemini">
+            <div class="tier-header">
+                <span class="tier-name">Google Gemini</span>
+                <span class="status-badge status-online">متصل</span>
+            </div>
+            <div class="tier-details">
+                <div class="detail-item">
+                    <span class="detail-label">النوع:</span>
+                    <span>Heavy Cloud (Tier 2)</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">زمن الاستجابة:</span>
+                    <span class="latency-val">0ms</span>
+                </div>
+                <div class="latency-bar-container">
+                    <div class="latency-bar"></div>
+                </div>
+            </div>
+            <div class="actions">
+                <button onclick="simulateTest('gemini', 2000, 5000)">اختبار الاستجابة</button>
+            </div>
+        </div>
+
+        <!-- Tier: Groq -->
+        <div class="tier-card" id="tier-groq">
+            <div class="tier-header">
+                <span class="tier-name">Groq LPU</span>
+                <span class="status-badge status-online">متصل</span>
+            </div>
+            <div class="tier-details">
+                <div class="detail-item">
+                    <span class="detail-label">النوع:</span>
+                    <span>Fast Inference (Tier 3A)</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">زمن الاستجابة:</span>
+                    <span class="latency-val">0ms</span>
+                </div>
+                <div class="latency-bar-container">
+                    <div class="latency-bar"></div>
+                </div>
+            </div>
+            <div class="actions">
+                <button onclick="simulateTest('groq', 200, 800)">اختبار الاستجابة</button>
+            </div>
+        </div>
+
+        <!-- Tier: Cloudflare -->
+        <div class="tier-card" id="tier-cloudflare">
+            <div class="tier-header">
+                <span class="tier-name">Cloudflare Workers AI</span>
+                <span class="status-badge status-online">متصل</span>
+            </div>
+            <div class="tier-details">
+                <div class="detail-item">
+                    <span class="detail-label">النوع:</span>
+                    <span>Edge Computing</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">زمن الاستجابة:</span>
+                    <span class="latency-val">0ms</span>
+                </div>
+                <div class="latency-bar-container">
+                    <div class="latency-bar"></div>
+                </div>
+            </div>
+            <div class="actions">
+                <button onclick="simulateTest('cloudflare', 500, 1500)">اختبار الاستجابة</button>
+            </div>
+        </div>
+
+        <!-- Tier: Cohere -->
+        <div class="tier-card" id="tier-cohere">
+            <div class="tier-header">
+                <span class="tier-name">Cohere Rerank/Cmd</span>
+                <span class="status-badge status-online">متصل</span>
+            </div>
+            <div class="tier-details">
+                <div class="detail-item">
+                    <span class="detail-label">النوع:</span>
+                    <span>Specialized NLP</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">زمن الاستجابة:</span>
+                    <span class="latency-val">0ms</span>
+                </div>
+                <div class="latency-bar-container">
+                    <div class="latency-bar"></div>
+                </div>
+            </div>
+            <div class="actions">
+                <button onclick="simulateTest('cohere', 800, 2000)">اختبار الاستجابة</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="log-section" id="logs">
+        <div class="log-entry">
+            <span class="log-time">[12:00:00]</span>
+            <span class="log-msg">تم تشغيل نظام مراقبة XERIF-AI بنجاح...</span>
+        </div>
+    </div>
+</div>
+
+<script>
+    function addLog(message) {
+        const logsContainer = document.getElementById('logs');
+        const now = new Date();
+        const timeStr = now.getHours().toString().padStart(2, '0') + ':' + 
+                        now.getMinutes().toString().padStart(2, '0') + ':' + 
+                        now.getSeconds().toString().padStart(2, '0');
+        
+        const entry = document.createElement('div');
+        entry.className = 'log-entry';
+        entry.innerHTML = `<span class="log-time">[${timeStr}]</span> <span class="log-msg">${message}</span>`;
+        logsContainer.prepend(entry);
+    }
+
+    async function simulateTest(tierId, minMs, maxMs) {
+        const card = document.getElementById(`tier-${tierId}`);
+        const btn = card.querySelector('button');
+        const latencyText = card.querySelector('.latency-val');
+        const bar = card.querySelector('.latency-bar');
+        const badge = card.querySelector('.status-badge');
+
+        // Reset & Start
+        btn.disabled = true;
+        badge.classList.add('simulating');
+        latencyText.innerText = 'جاري الاختبار...';
+        bar.style.width = '0%';
+        addLog(`بدء اختبار زمن الاستجابة لـ ${tierId}...`);
+
+        // Simulate network delay
+        const actualLatency = Math.floor(Math.random() * (maxMs - minMs + 1) + minMs);
+        
+        await new Promise(resolve => setTimeout(resolve, actualLatency));
+
+        // Update UI
+        badge.classList.remove('simulating');
+        latencyText.innerText = `${actualLatency}ms`;
+        
+        // Calculate bar width (max 5000ms = 100%)
+        const widthPercent = Math.min((actualLatency / 5000) * 100, 100);
+        bar.style.width = `${widthPercent}%`;
+        
+        // Color logic based on latency
+        if (actualLatency < 1000) bar.style.background = '#22c55e';
+        else if (actualLatency < 2500) bar.style.background = '#f59e0b';
+        else bar.style.background = '#ef4444';
+
+        addLog(`اكتمل اختبار ${tierId}: الاستجابة ${actualLatency}ms.`);
+        btn.disabled = false;
+    }
+</script>
+
+</body>
+</html>

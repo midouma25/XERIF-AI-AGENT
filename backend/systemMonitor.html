@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>XERIF-AI | مراقب النظام</title>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;600&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --card-bg: #1e293b;
+            --text-primary: #f8fafc;
+            --text-secondary: #94a3b8;
+            --accent-color: #38bdf8;
+            --success: #22c55e;
+            --warning: #f59e0b;
+            --danger: #ef4444;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'IBM Plex Sans Arabic', sans-serif;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-primary);
+            padding: 2rem;
+        }
+
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 2rem;
+            border-bottom: 1px solid #334155;
+            padding-bottom: 1rem;
+        }
+
+        .dashboard-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 1.5rem;
+        }
+
+        .card {
+            background: var(--card-bg);
+            border-radius: 12px;
+            padding: 1.5rem;
+            border: 1px solid #334155;
+            transition: transform 0.2s;
+        }
+
+        .card:hover {
+            transform: translateY(-5px);
+            border-color: var(--accent-color);
+        }
+
+        .card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 1rem;
+        }
+
+        .status-badge {
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 0.8rem;
+            font-weight: bold;
+        }
+
+        .online { background: rgba(34, 197, 94, 0.2); color: var(--success); }
+        .offline { background: rgba(239, 68, 68, 0.2); color: var(--danger); }
+        .testing { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+
+        .tier-info {
+            font-size: 0.9rem;
+            color: var(--text-secondary);
+            margin-bottom: 1.5rem;
+        }
+
+        .latency-meter {
+            height: 8px;
+            background: #334155;
+            border-radius: 4px;
+            overflow: hidden;
+            margin-top: 10px;
+        }
+
+        .latency-bar {
+            height: 100%;
+            width: 0%;
+            background: var(--accent-color);
+            transition: width 0.5s ease-out;
+        }
+
+        button {
+            width: 100%;
+            padding: 10px;
+            background: var(--accent-color);
+            color: #000;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: opacity 0.2s;
+        }
+
+        button:hover { opacity: 0.9; }
+        button:disabled { background: #475569; cursor: not-allowed; }
+
+        .stats { margin-top: 10px; font-size: 0.85rem; }
+    </style>
+</head>
+<body>
+
+    <div class="header">
+        <h1>لوحة مراقبة XERIF-AI 2026</h1>
+        <div id="global-status">الحالة العامة: <span style="color: var(--success)">مستقر</span></div>
+    </div>
+
+    <div class="dashboard-grid" id="monitor-grid">
+        <!-- Cards will be injected here -->
+    </div>
+
+    <script>
+        const tiers = [
+            { id: 'ollama', name: 'Ollama (RTX 2060)', type: 'Local Tier 1', desc: 'المعالجة المحلية والخصوصية القصوى' },
+            { id: 'gemini', name: 'Google Gemini', type: 'Cloud Tier 2', desc: 'القدرات الاستدلالية الثقيلة' },
+            { id: 'groq', name: 'Groq LPU', type: 'Cloud Tier 3A', desc: 'السرعة الفائقة والاستجابة اللحظية' },
+            { id: 'cloudflare', name: 'Cloudflare AI', type: 'Edge Tier 3B', desc: 'معالجة الحافة الموزعة' },
+            { id: 'cohere', name: 'Cohere', type: 'Specialized', desc: 'تحليل النصوص والبحث الدلالي' }
+        ];
+
+        function createCard(tier) {
+            return `
+                <div class="card" id="card-${tier.id}">
+                    <div class="card-header">
+                        <h3>${tier.name}</h3>
+                        <span class="status-badge online" id="status-${tier.id}">متصل</span>
+                    </div>
+                    <div class="tier-info">
+                        <p>${tier.type}</p>
+                        <p style="font-size: 0.8rem">${tier.desc}</p>
+                    </div>
+                    <div class="stats">
+                        زمن الاستجابة: <span id="latency-${tier.id}">--</span> ms
+                        <div class="latency-meter"><div class="latency-bar" id="bar-${tier.id}"></div></div>
+                    </div>
+                    <button onclick="testLatency('${tier.id}')" id="btn-${tier.id}" style="margin-top: 15px;">اختبار الاتصال</button>
+                </div>
+            `;
+        }
+
+        const grid = document.getElementById('monitor-grid');
+        tiers.forEach(t => grid.innerHTML += createCard(t));
+
+        async function testLatency(id) {
+            const btn = document.getElementById(`btn-${id}`);
+            const status = document.getElementById(`status-${id}`);
+            const latencyText = document.getElementById(`latency-${id}`);
+            const bar = document.getElementById(`bar-${id}`);
+
+            btn.disabled = true;
+            status.textContent = 'جاري الاختبار...';
+            status.className = 'status-badge testing';
+            bar.style.width = '0%';
+
+            // محاكاة زمن استجابة عشوائي بناءً على النوع
+            const baseLatency = id === 'ollama' ? 50 : (id === 'groq' ? 120 : 400);
+            const randomLatency = Math.floor(Math.random() * 200) + baseLatency;
+
+            await new Promise(r => setTimeout(r, 1000)); // محاكاة وقت الشبكة
+
+            latencyText.textContent = randomLatency;
+            const barWidth = Math.min((randomLatency / 1000) * 100, 100);
+            bar.style.width = barWidth + '%';
+            
+            status.textContent = 'متصل';
+            status.className = 'status-badge online';
+            btn.disabled = false;
+        }
+    </script>
+</body>
+</html>

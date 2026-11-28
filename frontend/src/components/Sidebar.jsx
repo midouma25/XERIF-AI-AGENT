@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Bot,
   Plus,
@@ -22,6 +22,7 @@ import {
   Settings,
   PanelRightClose,
   Check,
+  Loader2,
 } from 'lucide-react';
 
 export default function Sidebar({
@@ -44,29 +45,63 @@ export default function Sidebar({
   const [menuOpenId, setMenuOpenId] = useState(null);
   const [editingId, setEditingId] = useState(null);
   const [editTitleValue, setEditTitleValue] = useState('');
+  const [isSubmittingRename, setIsSubmittingRename] = useState(false);
+
+  const menuContainerRef = useRef(null);
+
+  useEffect(() => {
+    if (!menuOpenId) return;
+
+    const handleOutside = (e) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target)) {
+        setMenuOpenId(null);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') setMenuOpenId(null);
+    };
+
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [menuOpenId]);
+
+  const filtered = useMemo(() => {
+    if (!searchQuery.trim()) return conversations;
+    const q = searchQuery.toLowerCase();
+    return conversations.filter(
+      (c) =>
+        (c.title || '').toLowerCase().includes(q) ||
+        (c.sessionId || '').toLowerCase().includes(q) ||
+        (c.snippet || '').toLowerCase().includes(q)
+    );
+  }, [conversations, searchQuery]);
+
+  const { pinnedList, recentList } = useMemo(() => {
+    const pinned = [];
+    const recent = [];
+    for (const c of filtered) {
+      if (c.isPinned) pinned.push(c);
+      else recent.push(c);
+    }
+    return { pinnedList: pinned, recentList: recent };
+  }, [filtered]);
 
   if (!isOpen) return null;
 
-const ollamaOnline = health?.router?.tier1_local?.online;
+  const ollamaOnline = health?.router?.tier1_local?.online ?? false;
   const geminiKeys = health?.router?.tier2_heavyCloud?.totalKeys || 0;
   const groqKeys = health?.router?.tier3a_fastCloud?.totalKeys || 0;
   const openRouterKeys = health?.router?.tier3b_backupCloud?.totalKeys || 0;
+  const zaiKeys = health?.router?.tier3c_zaiCloud?.totalKeys || 0;
   const cloudflareAccs = health?.router?.tier3d_cloudflareCloud?.totalKeys || 0;
   const cohereKeys = health?.router?.tier4_semanticMemory?.totalKeys || 0;
   const vectorChunks = health?.vectorStore?.totalChunks || 0;
-
-  const filtered = conversations.filter((c) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      (c.title || '').toLowerCase().includes(q) ||
-      (c.sessionId || '').toLowerCase().includes(q) ||
-      (c.snippet || '').toLowerCase().includes(q)
-    );
-  });
-
-  const pinnedList = filtered.filter((c) => c.isPinned);
-  const recentList = filtered.filter((c) => !c.isPinned);
 
   const startRename = (conv) => {
     setMenuOpenId(null);
@@ -75,15 +110,23 @@ const ollamaOnline = health?.router?.tier1_local?.online;
   };
 
   const commitRename = async (sessionId) => {
-    if (editTitleValue.trim()) {
-      await onRenameSession(sessionId, editTitleValue.trim());
+    if (!editTitleValue.trim() || isSubmittingRename) {
+      if (!editTitleValue.trim()) setEditingId(null);
+      return;
     }
-    setEditingId(null);
+    setIsSubmittingRename(true);
+    try {
+      await onRenameSession(sessionId, editTitleValue.trim());
+      setEditingId(null);
+    } finally {
+      setIsSubmittingRename(false);
+    }
   };
 
   const renderSessionItem = (conv) => {
     const isActive = conv.sessionId === activeSessionId;
     const isEditing = editingId === conv.sessionId;
+    const isMenuOpen = menuOpenId === conv.sessionId;
 
     return (
       <div
@@ -99,25 +142,33 @@ const ollamaOnline = health?.router?.tier1_local?.online;
             <input
               type="text"
               autoFocus
+              disabled={isSubmittingRename}
               value={editTitleValue}
               onChange={(e) => setEditTitleValue(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') commitRename(conv.sessionId);
                 if (e.key === 'Escape') setEditingId(null);
               }}
-              className="flex-1 bg-obsidian-950 border border-blue-500 rounded px-2 py-1 text-slate-100 focus:outline-none"
+              className="flex-1 bg-obsidian-950 border border-blue-500 rounded px-2 py-1 text-slate-100 focus:outline-none disabled:opacity-50"
             />
             <button
+              type="button"
+              disabled={isSubmittingRename}
               onClick={() => commitRename(conv.sessionId)}
-              className="p-1 text-emerald-400 hover:bg-obsidian-800 rounded"
+              className="p-1 text-emerald-400 hover:bg-obsidian-800 rounded disabled:opacity-40"
               title="حفظ"
             >
-              <Check className="w-3.5 h-3.5" />
+              {isSubmittingRename ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Check className="w-3.5 h-3.5" />
+              )}
             </button>
           </div>
         ) : (
           <>
             <button
+              type="button"
               onClick={() => onSelectSession(conv.sessionId)}
               className="flex-1 flex items-center gap-2 text-right min-w-0 py-0.5"
             >
@@ -129,11 +180,13 @@ const ollamaOnline = health?.router?.tier1_local?.online;
               <span className="truncate">{conv.title || 'محادثة جديدة'}</span>
             </button>
 
-            <div className="relative">
+            <div className="relative" ref={isMenuOpen ? menuContainerRef : null}>
               <button
+                type="button"
                 onClick={(e) => {
+                  e.preventDefault();
                   e.stopPropagation();
-                  setMenuOpenId(menuOpenId === conv.sessionId ? null : conv.sessionId);
+                  setMenuOpenId(isMenuOpen ? null : conv.sessionId);
                 }}
                 className="p-1 rounded-lg opacity-60 group-hover:opacity-100 hover:bg-obsidian-800 text-slate-300 transition"
                 title="خيارات السجل"
@@ -141,12 +194,10 @@ const ollamaOnline = health?.router?.tier1_local?.online;
                 <MoreVertical className="w-3.5 h-3.5" />
               </button>
 
-              {menuOpenId === conv.sessionId && (
-                <div
-                  onMouseLeave={() => setMenuOpenId(null)}
-                  className="absolute left-0 top-7 z-40 w-44 rounded-xl bg-obsidian-900 border border-obsidian-700 shadow-2xl py-1 text-xs space-y-0.5"
-                >
+              {isMenuOpen && (
+                <div className="absolute left-0 top-7 z-40 w-44 rounded-xl bg-obsidian-900 border border-obsidian-700 shadow-2xl py-1 text-xs space-y-0.5">
                   <button
+                    type="button"
                     onClick={() => {
                       setMenuOpenId(null);
                       onPinSession(conv.sessionId, !conv.isPinned);
@@ -158,6 +209,7 @@ const ollamaOnline = health?.router?.tier1_local?.online;
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => startRename(conv)}
                     className="w-full px-3 py-1.5 text-right hover:bg-obsidian-800 flex items-center gap-2 text-slate-200"
                   >
@@ -166,6 +218,7 @@ const ollamaOnline = health?.router?.tier1_local?.online;
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => {
                       setMenuOpenId(null);
                       onExportSession(conv.sessionId, 'md');
@@ -177,6 +230,7 @@ const ollamaOnline = health?.router?.tier1_local?.online;
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => {
                       setMenuOpenId(null);
                       onExportSession(conv.sessionId, 'json');
@@ -190,6 +244,7 @@ const ollamaOnline = health?.router?.tier1_local?.online;
                   <div className="border-t border-obsidian-800 my-1" />
 
                   <button
+                    type="button"
                     onClick={() => {
                       setMenuOpenId(null);
                       onDeleteSession(conv.sessionId);
@@ -209,7 +264,7 @@ const ollamaOnline = health?.router?.tier1_local?.online;
   };
 
   return (
-    <aside className="w-76 max-w-[300px] bg-obsidian-900 border-l border-obsidian-700/70 flex flex-col h-screen shrink-0">
+    <aside className="w-72 max-w-[300px] bg-obsidian-900 border-l border-obsidian-700/70 flex flex-col h-screen shrink-0">
       {/* رأس القائمة الجانبية + زر الطي */}
       <div className="p-3.5 border-b border-obsidian-700/70 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
@@ -225,6 +280,7 @@ const ollamaOnline = health?.router?.tier1_local?.online;
         </div>
 
         <button
+          type="button"
           onClick={onToggleCollapse}
           className="p-2 rounded-lg hover:bg-obsidian-800 text-slate-400 hover:text-white transition"
           title="طي القائمة الجانبية"
@@ -236,6 +292,7 @@ const ollamaOnline = health?.router?.tier1_local?.online;
       {/* زر محادثة جديدة + البحث الحي + استيراد رابط */}
       <div className="p-3 space-y-2">
         <button
+          type="button"
           onClick={onNewChat}
           className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs flex items-center justify-center gap-2 transition shadow-md shadow-blue-600/20"
         >
@@ -254,6 +311,7 @@ const ollamaOnline = health?.router?.tier1_local?.online;
           />
           {searchQuery && (
             <button
+              type="button"
               onClick={() => setSearchQuery('')}
               className="absolute left-2.5 top-2 text-slate-400 hover:text-white"
               title="مسح البحث"
@@ -264,6 +322,7 @@ const ollamaOnline = health?.router?.tier1_local?.online;
         </div>
 
         <button
+          type="button"
           onClick={onImportSharedChat}
           className="w-full py-2 px-3 rounded-xl bg-obsidian-850 hover:bg-obsidian-800 border border-cyan-500/30 text-cyan-300 font-medium text-xs flex items-center justify-center gap-2 transition"
         >
@@ -275,6 +334,7 @@ const ollamaOnline = health?.router?.tier1_local?.online;
       {/* أزرار الأدوات الثلاث: الفهرسة، الذاكرة، الجدولة */}
       <div className="px-3 pb-2.5 grid grid-cols-3 gap-1.5">
         <button
+          type="button"
           onClick={() => onOpenSystemDrawer('indexer')}
           className="flex flex-col items-center justify-center p-2 rounded-xl bg-obsidian-850 hover:bg-obsidian-800 border border-obsidian-700/60 text-xs text-slate-300 gap-1 transition"
         >
@@ -282,6 +342,7 @@ const ollamaOnline = health?.router?.tier1_local?.online;
           <span>الفهرسة</span>
         </button>
         <button
+          type="button"
           onClick={() => onOpenSystemDrawer('memory')}
           className="flex flex-col items-center justify-center p-2 rounded-xl bg-obsidian-850 hover:bg-obsidian-800 border border-obsidian-700/60 text-xs text-slate-300 gap-1 transition"
         >
@@ -289,6 +350,7 @@ const ollamaOnline = health?.router?.tier1_local?.online;
           <span>الذاكرة</span>
         </button>
         <button
+          type="button"
           onClick={() => onOpenSystemDrawer('cron')}
           className="flex flex-col items-center justify-center p-2 rounded-xl bg-obsidian-850 hover:bg-obsidian-800 border border-obsidian-700/60 text-xs text-slate-300 gap-1 transition"
         >
@@ -320,7 +382,7 @@ const ollamaOnline = health?.router?.tier1_local?.online;
         </div>
       </div>
 
-{/* بطاقة حالة الطبقات الهجينة + زر الإعدادات ومفاتيح API */}
+      {/* بطاقة حالة الطبقات الهجينة + زر الإعدادات ومفاتيح API */}
       <div className="p-3 m-3 rounded-xl bg-obsidian-950 border border-obsidian-700/70 space-y-2 text-xs">
         <div className="font-semibold text-slate-300 flex items-center justify-between">
           <span>حالة البنية الهجينة</span>
@@ -344,10 +406,12 @@ const ollamaOnline = health?.router?.tier1_local?.online;
           </span>
           <span className="text-slate-200 font-mono text-[11px]" dir="ltr">
             {geminiKeys}G·{groqKeys}Q·{cloudflareAccs}CF·{openRouterKeys}R·{cohereKeys}CH
+            {zaiKeys > 0 ? `·${zaiKeys}Z` : ''}
           </span>
         </div>
 
         <button
+          type="button"
           onClick={onOpenSettings}
           className="w-full mt-1 py-1.5 px-3 rounded-lg bg-obsidian-900 hover:bg-obsidian-800 border border-obsidian-700 text-slate-300 hover:text-white flex items-center justify-center gap-1.5 transition"
         >
@@ -358,8 +422,3 @@ const ollamaOnline = health?.router?.tier1_local?.online;
     </aside>
   );
 }
-
-
-
-
-
