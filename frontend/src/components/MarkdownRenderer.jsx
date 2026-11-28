@@ -1,42 +1,16 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import { Copy, Check, Code2, Terminal } from 'lucide-react';
+import { Copy, Check, Code2, Terminal, Download, ExternalLink } from 'lucide-react';
+import { API_BASE } from '../lib/api';
 
-function CodeBlock({ language, code, onOpenInStudio }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  };
-
-  const lineCount = useMemo(() => code.split('\n').length, [code]);
-
-  return (
-    <div
-      dir="ltr"
-      className="my-4 rounded-xl overflow-hidden border border-obsidian-700/90 bg-[#090d16] shadow-lg shadow-black/30"
-    >
-      {/* شريط رأس كتلة الكود */}
-      <div className="flex items-center justify-between px-3.5 py-2 bg-obsidian-900/95 border-b border-obsidian-800 text-xs">
-        <div className="flex items-center gap-2 text-slate-400">
-          <Terminal className="w-3.5 h-3.5 text-cyan-400" />
-          <span className="font-mono font-semibold text-cyan-300 uppercase tracking-wider text-[11px]">
-            {language || 'code'}
-          </span>
-          <span className="text-[10px] text-slate-500">({lineCount} lines)</span>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {onOpenInStudio && (
-            <button
-              type="button"
-              onClick={() =>
-                onOpenInStudio({
-                  title: `snippet.${language || 'txt'}`,
-                  language: language || 'plaintext',
+function resolveHref(rawUrl) {
+  const trimmed = rawUrl ? String(rawUrl).trim() : '';
+  if (trimmed.startsWith('/api/')) {
+    const rawBase = API_BASE ? String(API_BASE) : 'http://localhost:5050';
+    const base = rawBase.replace(/\/$/, '');
+    return `${base}${trimmed}`; } return trimmed; }  function CodeBlock({ language, code, onOpenInStudio }) { const [copied, setCopied] = useState(false);  const handleCopy = async () => { await navigator.clipboard.writeText(code); setCopied(true); setTimeout(() => setCopied(false), 1800); };  const lineCount = useMemo(() => code.split('\n').length, [code]); const displayLang = language ? language : 'code'; const fileExt = language ? language : 'txt'; const studioLang = language ? language : 'plaintext';  return ( <div dir="ltr" className="my-4 rounded-xl overflow-hidden border border-obsidian-700/90 bg-[#090d16] shadow-lg shadow-black/30" > <div className="flex items-center justify-between px-3.5 py-2 bg-obsidian-900/95 border-b border-obsidian-800 text-xs"> <div className="flex items-center gap-2 text-slate-400"> <Terminal className="w-3.5 h-3.5 text-cyan-400" /> <span className="font-mono font-semibold text-cyan-300 uppercase tracking-wider text-[11px]"> {displayLang} </span> <span className="text-[10px] text-slate-500">({lineCount} lines)</span> </div>  <div className="flex items-center gap-1.5"> {onOpenInStudio && ( <button type="button" onClick={() => onOpenInStudio({ title: `snippet.${fileExt}`,
+                  language: studioLang,
                   code,
                 })
               }
@@ -67,7 +41,6 @@ function CodeBlock({ language, code, onOpenInStudio }) {
         </div>
       </div>
 
-      {/* محتوى الكود */}
       <pre className="p-4 overflow-x-auto text-[13px] leading-[1.65] text-slate-200 font-mono">
         <code>{code}</code>
       </pre>
@@ -75,30 +48,45 @@ function CodeBlock({ language, code, onOpenInStudio }) {
   );
 }
 
-/**
- * تحليل التنسيق الداخلي للسطر (Bold, Italic, Inline Code, Links)
- */
 function renderInlineFormatting(text, keyPrefix = '') {
   if (!text) return null;
 
-  // تقسيم حسب الكود المضمن `...` أولاً لحمايته من أي تنسيق داخلي
   const codeSegments = text.split(/(`[^`\n]+`)/g);
 
   return codeSegments.map((seg, i) => {
     if (seg.startsWith('`') && seg.endsWith('`') && seg.length > 2) {
+      const innerCode = seg.slice(1, -1);
+      const codeLinkMatch = innerCode.match(/^\[([^\]]+)\]\(([^)\s]+(?:\([^)\s]*\)[^)\s]*)*)\)$/);
+      if (codeLinkMatch) {
+        const href = resolveHref(codeLinkMatch[2]);
+        const isDownload = href.includes('download=1');
+        return (
+          <a
+            key={`${keyPrefix}-clink-${i}`}
+            href={href}
+            target={isDownload ? undefined : '_blank'}
+            rel={isDownload ? undefined : 'noopener noreferrer'}
+            download={isDownload ? '' : undefined}
+            className="inline-flex items-center gap-1.5 mx-1 px-2.5 py-0.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-xs font-semibold transition"
+          >
+            {isDownload ? <Download className="w-3.5 h-3.5" /> : <ExternalLink className="w-3.5 h-3.5" />}
+            <span>{codeLinkMatch[1]}</span>
+          </a>
+        );
+      }
+
       return (
         <code
           key={`${keyPrefix}-code-${i}`}
           dir="ltr"
           className="mx-1 px-1.5 py-0.5 rounded-md bg-obsidian-800/95 border border-obsidian-700/80 text-cyan-300 font-mono text-[0.86em]"
         >
-          {seg.slice(1, -1)}
+          {innerCode}
         </code>
       );
     }
 
-    // تقسيم النص العريض **...** والروابط [label](url)
-    const tokenRegex = /(\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\([^)]+\))/g;
+    const tokenRegex = /(\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\([^)\s]+(?:\([^)\s]*\)[^)\s]*)*\))/g;
     const parts = seg.split(tokenRegex);
 
     return parts.map((part, j) => {
@@ -120,17 +108,42 @@ function renderInlineFormatting(text, keyPrefix = '') {
         );
       }
 
-      const linkMatch = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      const linkMatch = part.match(/^\[([^\]]+)\]\(([^)\s]+(?:\([^)\s]*\)[^)\s]*)*)\)$/);
       if (linkMatch) {
+        const label = linkMatch[1];
+        const href = resolveHref(linkMatch[2]);
+        const isWorkspaceFile = href.includes('/api/workspace/file');
+        const isDownload = href.includes('download=1');
+
+        if (isWorkspaceFile) {
+          return (
+            <a
+              key={`${keyPrefix}-ws-${i}-${j}`}
+              href={href}
+              target={isDownload ? undefined : '_blank'}
+              rel={isDownload ? undefined : 'noopener noreferrer'}
+              download={isDownload ? '' : undefined}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition ${
+                isDownload
+                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-300'
+                  : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/35 text-cyan-300'
+              }`}
+            >
+              {isDownload ? <Download className="w-3.5 h-3.5" /> : <ExternalLink className="w-3.5 h-3.5" />}
+              <span>{label}</span>
+            </a>
+          );
+        }
+
         return (
           <a
             key={`${keyPrefix}-a-${i}-${j}`}
-            href={linkMatch[2]}
+            href={href}
             target="_blank"
             rel="noopener noreferrer"
             className="text-cyan-400 hover:text-cyan-300 underline decoration-cyan-500/40 underline-offset-4 transition"
           >
-            {linkMatch[1]}
+            {label}
           </a>
         );
       }
@@ -173,11 +186,14 @@ function renderMarkdownTable(tableLines, key) {
         <tbody className="divide-y divide-obsidian-800/80">
           {bodyRows.map((row, rIdx) => (
             <tr key={rIdx} className="hover:bg-obsidian-850/40 transition-colors">
-              {headers.map((_, cIdx) => (
-                <td key={cIdx} className="px-4 py-2.5 text-slate-200 leading-relaxed">
-                  {renderInlineFormatting(row[cIdx] || '', `td-${key}-${rIdx}-${cIdx}`)}
-                </td>
-              ))}
+              {headers.map((_, cIdx) => {
+                const cellVal = row[cIdx] ? row[cIdx] : '';
+                return (
+                  <td key={cIdx} className="px-4 py-2.5 text-slate-200 leading-relaxed">
+                    {renderInlineFormatting(cellVal, `td-${key}-${rIdx}-${cIdx}`)}
+                  </td>
+                );
+              })}
             </tr>
           ))}
         </tbody>
@@ -200,18 +216,15 @@ function renderTextSegment(text, segmentKey, onOpenInStudio) {
       continue;
     }
 
-    // 1. فاصل أفقي
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       elements.push(<hr key={`${segmentKey}-hr-${i}`} className="my-5 border-obsidian-800" />);
       i++;
       continue;
     }
 
-    // 2. العناوين (# إلى ####)
     const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (headingMatch) {
       const level = headingMatch[1].length;
-      // إزالة النجمتين الزائدتين إن أحاطت بالعنوان بالكامل مثل ### **العنوان**
       const cleanHeading = headingMatch[2].replace(/^\*\*(.+)\*\*$/, '$1');
 
       const styles = {
@@ -231,7 +244,6 @@ function renderTextSegment(text, segmentKey, onOpenInStudio) {
       continue;
     }
 
-    // 3. الجداول (Markdown Tables)
     if (trimmed.startsWith('|') && trimmed.endsWith('|') && i + 1 < lines.length) {
       const nextTrimmed = lines[i + 1].trim();
       if (nextTrimmed.startsWith('|') && nextTrimmed.includes('-')) {
@@ -245,7 +257,6 @@ function renderTextSegment(text, segmentKey, onOpenInStudio) {
       }
     }
 
-    // 4. الاقتباسات والملاحظات البارزة (> ...)
     if (trimmed.startsWith('>')) {
       const quoteLines = [];
       while (i < lines.length && lines[i].trim().startsWith('>')) {
@@ -268,7 +279,6 @@ function renderTextSegment(text, segmentKey, onOpenInStudio) {
       continue;
     }
 
-    // 5. القوائم النقطية (* أو -)
     if (/^[-*•]\s+/.test(trimmed)) {
       const items = [];
       while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
@@ -292,7 +302,6 @@ function renderTextSegment(text, segmentKey, onOpenInStudio) {
       continue;
     }
 
-    // 6. القوائم الرقمية (1. 2. 3.)
     if (/^\d+[.)]\s+/.test(trimmed)) {
       const items = [];
       while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
@@ -323,7 +332,6 @@ function renderTextSegment(text, segmentKey, onOpenInStudio) {
       continue;
     }
 
-    // 7. فقرة نصية عادية (تجمع الأسطر المتتالية غير الفارغة في فقرة متناسقة)
     const paraLines = [];
     while (
       i < lines.length &&
@@ -354,13 +362,13 @@ function renderTextSegment(text, segmentKey, onOpenInStudio) {
 
 export default function MarkdownRenderer({ content, onOpenInStudio }) {
   const cleanedContent = useMemo(() => {
-    return String(content || '')
+    const raw = content ? String(content) : '';
+    return raw
       .replace(/<think>[\s\S]*?<\/think>/gi, '')
       .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
       .trim();
   }, [content]);
 
-  // تقسيم المحتوى إلى كتل كود مغلقة (أو مفتوحة أثناء التدفق) ونصوص Markdown
   const blocks = useMemo(() => {
     const result = [];
     const fenceRegex = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)(?:```|$)/g;
@@ -376,7 +384,7 @@ export default function MarkdownRenderer({ content, onOpenInStudio }) {
       }
       result.push({
         type: 'code',
-        language: match[1] || 'plaintext',
+        language: match[1] ? match[1] : 'plaintext',
         value: match[2].replace(/\n$/, ''),
       });
       lastIndex = fenceRegex.lastIndex;
@@ -405,7 +413,11 @@ export default function MarkdownRenderer({ content, onOpenInStudio }) {
             />
           );
         }
-        return <React.Fragment key={`txt-${idx}`}>{renderTextSegment(block.value, idx, onOpenInStudio)}</React.Fragment>;
+        return (
+          <React.Fragment key={`txt-${idx}`}>
+            {renderTextSegment(block.value, idx, onOpenInStudio)}
+          </React.Fragment>
+        );
       })}
     </div>
   );

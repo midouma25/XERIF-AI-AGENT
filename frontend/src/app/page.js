@@ -65,6 +65,31 @@ function extractArtifactsFromMessage(msg) {
 
   if (Array.isArray(msg.executionSteps)) {
     for (const step of msg.executionSteps) {
+      if (
+        (step.toolName === 'create_document' || step.toolName === 'convert_document') &&
+        step.toolOutput?.path
+      ) {
+        const filePath = step.toolOutput.path;
+        const fileName = step.toolOutput.fileName || filePath.split(/[\\/]/).pop() || 'document';
+        const ext = (step.toolOutput.format || fileName.split('.').pop() || 'pdf').toLowerCase();
+
+        artifacts.push({
+          title: fileName,
+          filePath,
+          language: ext,
+          sizeBytes: step.toolOutput.sizeBytes || 0,
+          code: step.toolInput?.content || '',
+          previewUrl:
+            step.toolOutput.previewUrl ||
+            `/api/workspace/file?path=${encodeURIComponent(filePath)}`,
+          downloadUrl:
+            step.toolOutput.downloadUrl ||
+            `/api/workspace/file?path=${encodeURIComponent(filePath)}&download=1`,
+          isBinaryDocument: ['pdf', 'docx'].includes(ext),
+        });
+        continue;
+      }
+
       const fileContent = step.toolInput?.content || step.toolOutput?.content;
       if (
         step.toolName === 'fs_manager' &&
@@ -125,6 +150,8 @@ const STARTER_CARDS = [
 ];
 
 const SLASH_COMMANDS = [
+  { cmd: '/pdf ', label: 'إنشاء ملف PDF', desc: 'توليد تقرير أو مستند PDF منسق' },
+  { cmd: '/docx ', label: 'إنشاء ملف Word', desc: 'توليد مستند DOCX قابل للتعديل' },
   { cmd: '/review ', label: 'تدقيق أمني ومعماري', desc: 'تحليل جراحي للكود واستخراج الثغرات' },
   { cmd: '/build ', label: 'بناء وتنفيذ مستقل', desc: 'إنشاء ملفات وتشغيلها في مساحة العمل' },
   { cmd: '/memory ', label: 'بحث في الذاكرة الدلالية', desc: 'استرجاع القرارات والمحادثات المستوردة' },
@@ -202,7 +229,6 @@ export default function XerifCommandCenter() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, liveEvents]);
 
-  // ضبط ارتفاع مربع الإدخال تلقائياً مثل Gemini و Claude
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -407,6 +433,12 @@ export default function XerifCommandCenter() {
   };
 
   const normalizeSlashCommand = (rawText) => {
+    if (rawText.startsWith('/pdf ')) {
+      return `أنشئ مستند PDF احترافي ومنسق باللغة المناسبة باستخدام أداة create_document حول الموضوع التالي:\n\n${rawText.slice(5)}`;
+    }
+    if (rawText.startsWith('/docx ')) {
+      return `أنشئ مستند Word بصيغة DOCX احترافي ومنسق باستخدام أداة create_document حول الموضوع التالي:\n\n${rawText.slice(6)}`;
+    }
     if (rawText.startsWith('/review ')) {
       return `قم بمراجعة هذا الكود واستخراج الثغرات الأمنية والمنطقية مع تقديم الحل البديل:\n\n${rawText.slice(8)}`;
     }
@@ -460,6 +492,7 @@ export default function XerifCommandCenter() {
             if (extracted.length > 0) {
               setArtifacts(extracted);
               setShowArtifacts(true);
+              setSidebarOpen(false);
             }
             refreshHealthAndSessions();
           } else if (evt.type === 'approval_required') {
@@ -511,7 +544,11 @@ export default function XerifCommandCenter() {
 
   const handleStopGeneration = async () => {
     abortControllerRef.current?.abort();
-    await stopAgentExecution(sessionId);
+    try {
+      await stopAgentExecution(sessionId);
+    } catch {
+      // تجاهل أخطاء الإيقاف إذا كان الطلب قد انتهى بالفعل
+    }
     setIsRunning(false);
     setLiveEvents([]);
   };
@@ -520,7 +557,13 @@ export default function XerifCommandCenter() {
     if (!editingMsgText.trim() || isRunning) return;
     const updatedPrompt = editingMsgText.trim();
     setEditingMsgIdx(null);
-    await truncateConversation(sessionId, msgIdx);
+
+    try {
+      await truncateConversation(sessionId, msgIdx);
+    } catch (err) {
+      console.warn('[Truncate Warning]:', err?.message || err);
+    }
+
     setMessages((prev) => [...prev.slice(0, msgIdx), { role: 'user', content: updatedPrompt }]);
     await executePromptStream(updatedPrompt, []);
   };
@@ -535,7 +578,12 @@ export default function XerifCommandCenter() {
       ? `${prevUserMsg.content}\n\n[ملاحظة تحسين على الإجابة السابقة]: ${extraCritique}`
       : prevUserMsg.content;
 
-    await truncateConversation(sessionId, prevUserIdx);
+    try {
+      await truncateConversation(sessionId, prevUserIdx);
+    } catch (err) {
+      console.warn('[Truncate Warning]:', err?.message || err);
+    }
+
     setMessages((prev) => [...prev.slice(0, prevUserIdx), { role: 'user', content: promptToRun }]);
     await executePromptStream(promptToRun, []);
   };
@@ -558,6 +606,7 @@ export default function XerifCommandCenter() {
       if (extracted.length > 0) {
         setArtifacts(extracted);
         setShowArtifacts(true);
+        setSidebarOpen(false);
       }
       refreshHealthAndSessions();
     } catch (err) {
@@ -620,6 +669,7 @@ export default function XerifCommandCenter() {
       return exists ? prev : [...prev, snippetObj];
     });
     setShowArtifacts(true);
+    setSidebarOpen(false);
   };
 
   const showSlashMenu = input.startsWith('/') && !input.includes(' ') && input.length <= 12;
@@ -655,7 +705,7 @@ export default function XerifCommandCenter() {
             {!sidebarOpen && (
               <button
                 onClick={() => setSidebarOpen(true)}
-                className="p-2 rounded-xl bg-obsidian-900 hover:bg-obsidian-850 border border-obsidian-700/70 text-slate-300 transition"
+                className="p-2 rounded-xl bg-obsidian-900 hover:bg-obsidian-850 border border-obsidian-700/70 text-slate-300 transition shrink-0"
                 title="فتح القائمة الجانبية"
               >
                 <PanelRightOpen className="w-4 h-4" />
@@ -677,7 +727,7 @@ export default function XerifCommandCenter() {
           </div>
 
           {/* أزرار التوجيه الثلاثة */}
-          <div className="flex items-center gap-1 bg-obsidian-900/90 p-1 rounded-xl border border-obsidian-800">
+          <div className="flex items-center gap-1 bg-obsidian-900/90 p-1 rounded-xl border border-obsidian-800 shrink-0">
             <button
               onClick={() => handleModeChange('auto')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
@@ -711,7 +761,7 @@ export default function XerifCommandCenter() {
           </div>
 
           {/* أزرار الأمان والتصدير واستوديو الأكواد */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer bg-obsidian-900/80 hover:bg-obsidian-850 px-3 py-1.5 rounded-xl border border-obsidian-800 transition">
               <input
                 type="checkbox"
@@ -733,7 +783,11 @@ export default function XerifCommandCenter() {
             </button>
 
             <button
-              onClick={() => setShowArtifacts(!showArtifacts)}
+              onClick={() => {
+                const nextState = !showArtifacts;
+                setShowArtifacts(nextState);
+                if (nextState) setSidebarOpen(false);
+              }}
               className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition ${
                 showArtifacts
                   ? 'bg-cyan-500/25 text-cyan-200 border-cyan-400/50'
@@ -835,7 +889,6 @@ export default function XerifCommandCenter() {
                       )}
                     </div>
 
-                    {/* أدوات رسالة المستخدم تظهر بنعومة عند التمرير */}
                     {editingMsgIdx !== index && (
                       <div className="mt-1.5 px-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity text-[11px] text-slate-400">
                         <button
@@ -867,17 +920,13 @@ export default function XerifCommandCenter() {
                 );
               }
 
-              // إجابة الوكيل بتصميم مفتوح وأنيق مثل Claude و Gemini
               return (
                 <div key={index} className="group flex items-start gap-3.5 animate-message-in">
-                  {/* أيقونة الوكيل الجانبية */}
                   <div className="mt-1 shrink-0 w-8 h-8 rounded-xl bg-gradient-to-br from-blue-600/20 to-cyan-500/20 border border-cyan-500/35 flex items-center justify-center shadow-sm">
                     <Bot className="w-4 h-4 text-cyan-400" />
                   </div>
 
-                  {/* عمود المحتوى التحريري */}
                   <div className="flex-1 min-w-0 space-y-2.5">
-                    {/* ترويسة خفيفة بمعلومات النموذج وسرعة الاستجابة */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-bold tracking-wide text-slate-200">XERIF-AI</span>
@@ -898,38 +947,29 @@ export default function XerifCommandCenter() {
                       </div>
 
                       {msgBlocks.length > 0 && (
-<button
-  onClick={() => {
-    const nextState = !showArtifacts;
-    setShowArtifacts(nextState);
-    if (nextState) setSidebarOpen(false);
-  }}
-  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition shrink-0 ${
-    showArtifacts
-      ? 'bg-cyan-500/25 text-cyan-200 border-cyan-400/50'
-      : 'bg-cyan-600/15 text-cyan-300 border-cyan-500/30 hover:bg-cyan-600/25'
-  }`}
->
-  <Code2 className="w-4 h-4" />
-  <span>استوديو الأكواد ({artifacts.length})</span>
-</button>
-
-
+                        <button
+                          onClick={() => {
+                            setArtifacts(msgBlocks);
+                            setShowArtifacts(true);
+                            setSidebarOpen(false);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-[11px] font-medium flex items-center gap-1.5 transition"
+                        >
+                          <Code2 className="w-3.5 h-3.5" />
+                          <span>فتح في استوديو الأكواد ({msgBlocks.length})</span>
+                        </button>
                       )}
                     </div>
 
-                    {/* خطوات التنفيذ المستقلة (قابلة للطي) */}
                     {msg.executionSteps && msg.executionSteps.length > 0 && (
                       <ExecutionTimeline steps={msg.executionSteps} />
                     )}
 
-                    {/* المحتوى المنسّق بالكامل (Markdown + RTL/LTR + Tables + Code Blocks) */}
                     <MarkdownRenderer
                       content={msg.content}
                       onOpenInStudio={handleOpenSnippetInStudio}
                     />
 
-                    {/* شريط الإجراءات السفلي المدمج (Icon-First Toolbar مثل Gemini & Claude) */}
                     <div className="pt-2 flex flex-wrap items-center gap-1 text-slate-400">
                       <button
                         onClick={() => handleCopyText(msg.content, index)}
@@ -1037,7 +1077,6 @@ export default function XerifCommandCenter() {
         {/* شريط الإدخال العائم بمستوى Gemini و Claude */}
         <div className="px-4 pb-4 pt-2 bg-gradient-to-t from-obsidian-950 via-obsidian-950 to-transparent">
           <form onSubmit={handleSend} className="max-w-3xl mx-auto relative">
-            {/* قائمة الأوامر المختصرة عند كتابة / */}
             {showSlashMenu && (
               <div className="absolute bottom-full mb-2 right-0 left-0 bg-obsidian-900 border border-obsidian-700 rounded-2xl shadow-2xl p-1.5 z-20">
                 <div className="px-3 py-1 text-[11px] font-semibold text-slate-400">أوامر سريعة</div>
@@ -1064,7 +1103,6 @@ export default function XerifCommandCenter() {
             )}
 
             <div className="bg-obsidian-900/95 border border-obsidian-700/90 focus-within:border-cyan-500/70 focus-within:shadow-lg focus-within:shadow-cyan-500/5 rounded-2xl p-2.5 transition-all">
-              {/* معاينة المرفقات */}
               {(attachedImages.length > 0 || attachedTextFiles.length > 0) && (
                 <div className="flex flex-wrap items-center gap-2 pb-2.5 mb-2 border-b border-obsidian-800">
                   {attachedImages.map((img, i) => (
@@ -1103,7 +1141,6 @@ export default function XerifCommandCenter() {
                 </div>
               )}
 
-              {/* حقل النص المتمدد */}
               <textarea
                 ref={textareaRef}
                 rows={1}
@@ -1121,7 +1158,6 @@ export default function XerifCommandCenter() {
                 className="w-full bg-transparent border-0 focus:outline-none text-[15px] leading-relaxed text-slate-100 placeholder-slate-500 px-2 py-1 resize-none max-h-[200px]"
               />
 
-              {/* شريط الأدوات السفلي داخل صندوق الإدخال */}
               <div className="flex items-center justify-between pt-1.5 mt-1 border-t border-obsidian-800/60">
                 <div className="flex items-center gap-1">
                   <input
@@ -1211,7 +1247,7 @@ export default function XerifCommandCenter() {
         </div>
       </main>
 
-      {/* 3. لوحة استوديو الأكواد */}
+      {/* 3. لوحة استوديو الأكواد والمستندات */}
       {showArtifacts && (
         <ArtifactsPanel
           isOpen={showArtifacts}
@@ -1274,7 +1310,7 @@ export default function XerifCommandCenter() {
                 required
                 value={sharedUrlInput}
                 onChange={(e) => setSharedUrlInput(e.target.value)}
-                placeholder="[https://gemini.google.com/share/](https://gemini.google.com/share/)..."
+                placeholder="https://gemini.google.com/share/..."
                 className="w-full px-3.5 py-2.5 rounded-xl bg-obsidian-950 border border-obsidian-700 focus:border-cyan-500 text-sm text-slate-100 focus:outline-none font-mono"
               />
               {importError && <p className="text-xs text-rose-400">{importError}</p>}
@@ -1302,5 +1338,16 @@ export default function XerifCommandCenter() {
     </div>
   );
 }
+
+
+
+
+
+
+
+
+
+
+
 //Stop-Process -Name "ollama", "ollama app" -Force -ErrorAction SilentlyContinue
 //Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden  

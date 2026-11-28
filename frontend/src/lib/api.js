@@ -89,6 +89,32 @@ export async function deleteConversationById(sessionId) {
 }
 
 
+export async function rebuildWorkspaceDocument({ filePath, content, format }) {
+  const base = API_BASE ? String(API_BASE).replace(/\/$/, '') : 'http://localhost:5050';
+  const res = await fetch(`${base}/api/workspace/document/rebuild`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filePath, content, format }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error ? data.error : 'فشل إعادة بناء المستند');
+  }
+  return data;
+}
+
+export async function extractWorkspaceDocumentText(filePath) {
+  const base = API_BASE ? String(API_BASE).replace(/\/$/, '') : 'http://localhost:5050';
+  const res = await fetch(
+    `${base}/api/workspace/document/extract?path=${encodeURIComponent(filePath)}`
+  );
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error ? data.error : 'تعذر استخراج النص من المستند');
+  }
+  return data;
+}
+
 
 export async function truncateConversation(sessionId, fromIndex) {
   const res = await fetch(
