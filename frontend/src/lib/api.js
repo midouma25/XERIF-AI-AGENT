@@ -88,7 +88,6 @@ export async function deleteConversationById(sessionId) {
   return res.json();
 }
 
-
 export async function rebuildWorkspaceDocument({ filePath, content, format }) {
   const base = API_BASE ? String(API_BASE).replace(/\/$/, '') : 'http://localhost:5050';
   const res = await fetch(`${base}/api/workspace/document/rebuild`, {
@@ -96,7 +95,15 @@ export async function rebuildWorkspaceDocument({ filePath, content, format }) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ filePath, content, format }),
   });
-  const data = await res.json();
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(`خطأ من الخادم (${res.status}): تأكد من تحديث server.js وإعادة تشغيله.`);
+  }
+
   if (!res.ok) {
     throw new Error(data.error ? data.error : 'فشل إعادة بناء المستند');
   }
@@ -108,14 +115,67 @@ export async function extractWorkspaceDocumentText(filePath) {
   const res = await fetch(
     `${base}/api/workspace/document/extract?path=${encodeURIComponent(filePath)}`
   );
-  const data = await res.json();
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(`خطأ من الخادم (${res.status}): تعذر قراءة استجابة الاستخراج.`);
+  }
+
   if (!res.ok) {
     throw new Error(data.error ? data.error : 'تعذر استخراج النص من المستند');
   }
   return data;
 }
 
+export async function saveWorkspaceFile({ filePath, content }) {
+  const base = API_BASE ? String(API_BASE).replace(/\/$/, '') : 'http://localhost:5050';
+  let res;
+  try {
+    res = await fetch(`${base}/api/workspace/file/save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filePath, content }),
+    });
+  } catch {
+    throw new Error('تعذر الاتصال بالخادم الخلفي على المنفذ 5050. تأكد من تشغيل npm run dev في مجلد backend.');
+  }
 
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(`خطأ من الخادم (${res.status}): تعذر حفظ الملف.`);
+  }
+
+  if (!res.ok) {
+    throw new Error(data.error ? data.error : 'فشل حفظ الملف على القرص');
+  }
+  return data;
+}
+
+export async function readWorkspaceFileText(filePath) {
+  const base = API_BASE ? String(API_BASE).replace(/\/$/, '') : 'http://localhost:5050';
+  const res = await fetch(
+    `${base}/api/workspace/file/read?path=${encodeURIComponent(filePath)}`
+  );
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(`خطأ من الخادم (${res.status}): تعذر قراءة الملف.`);
+  }
+
+  if (!res.ok) {
+    throw new Error(data.error ? data.error : 'تعذر فتح الملف');
+  }
+  return data;
+}
 export async function truncateConversation(sessionId, fromIndex) {
   const res = await fetch(
     `${API_BASE}/api/agent/conversations/${encodeURIComponent(sessionId)}/truncate`,

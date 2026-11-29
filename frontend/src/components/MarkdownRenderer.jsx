@@ -6,10 +6,16 @@ import { API_BASE } from '../lib/api';
 
 function resolveHref(rawUrl) {
   const trimmed = rawUrl ? String(rawUrl).trim() : '';
+  const base = API_BASE ? String(API_BASE).replace(/\/$/, '') : 'http://localhost:5050';
   if (trimmed.startsWith('/api/')) {
-    const rawBase = API_BASE ? String(API_BASE) : 'http://localhost:5050';
-    const base = rawBase.replace(/\/$/, '');
-    return `${base}${trimmed}`; } return trimmed; }  function CodeBlock({ language, code, onOpenInStudio }) { const [copied, setCopied] = useState(false);  const handleCopy = async () => { await navigator.clipboard.writeText(code); setCopied(true); setTimeout(() => setCopied(false), 1800); };  const lineCount = useMemo(() => code.split('\n').length, [code]); const displayLang = language ? language : 'code'; const fileExt = language ? language : 'txt'; const studioLang = language ? language : 'plaintext';  return ( <div dir="ltr" className="my-4 rounded-xl overflow-hidden border border-obsidian-700/90 bg-[#090d16] shadow-lg shadow-black/30" > <div className="flex items-center justify-between px-3.5 py-2 bg-obsidian-900/95 border-b border-obsidian-800 text-xs"> <div className="flex items-center gap-2 text-slate-400"> <Terminal className="w-3.5 h-3.5 text-cyan-400" /> <span className="font-mono font-semibold text-cyan-300 uppercase tracking-wider text-[11px]"> {displayLang} </span> <span className="text-[10px] text-slate-500">({lineCount} lines)</span> </div>  <div className="flex items-center gap-1.5"> {onOpenInStudio && ( <button type="button" onClick={() => onOpenInStudio({ title: `snippet.${fileExt}`,
+    return `${base}${trimmed}`;
+  }
+  if (trimmed.startsWith('api/')) {
+    return `${base}/${trimmed}`;
+  }
+  return trimmed;
+}
+function CodeBlock({ language, code, onOpenInStudio }) { const [copied, setCopied] = useState(false);  const handleCopy = async () => { await navigator.clipboard.writeText(code); setCopied(true); setTimeout(() => setCopied(false), 1800); };  const lineCount = useMemo(() => code.split('\n').length, [code]); const displayLang = language ? language : 'code'; const fileExt = language ? language : 'txt'; const studioLang = language ? language : 'plaintext';  return ( <div dir="ltr" className="my-4 rounded-xl overflow-hidden border border-obsidian-700/90 bg-[#090d16] shadow-lg shadow-black/30" > <div className="flex items-center justify-between px-3.5 py-2 bg-obsidian-900/95 border-b border-obsidian-800 text-xs"> <div className="flex items-center gap-2 text-slate-400"> <Terminal className="w-3.5 h-3.5 text-cyan-400" /> <span className="font-mono font-semibold text-cyan-300 uppercase tracking-wider text-[11px]"> {displayLang} </span> <span className="text-[10px] text-slate-500">({lineCount} lines)</span> </div>  <div className="flex items-center gap-1.5"> {onOpenInStudio && ( <button type="button" onClick={() => onOpenInStudio({ title: `snippet.${fileExt}`,
                   language: studioLang,
                   code,
                 })

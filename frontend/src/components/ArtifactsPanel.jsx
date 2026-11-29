@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   X,
   Eye,
@@ -27,17 +27,33 @@ import {
   Bold,
   List,
   Table,
+  Columns2,
+  Terminal,
+  Wrench,
+  Trash2,
+  RotateCcw,
 } from 'lucide-react';
 import {
   API_BASE,
   rebuildWorkspaceDocument,
   extractWorkspaceDocumentText,
+  saveWorkspaceFile,
+  readWorkspaceFileText,
   enhanceUserPrompt,
 } from '../lib/api';
 import DocxViewer from './DocxViewer';
 
 const BACKEND_URL = API_BASE ? String(API_BASE).replace(/\/$/, '') : 'http://localhost:5050';
 const WEB_PREVIEW_LANGS = new Set(['html', 'htm', 'svg', 'jsx', 'tsx', 'react']);
+
+function stripMarkdownFences(rawText) {
+  if (!rawText) return '';
+  let cleaned = String(rawText).trim();
+  if (cleaned.startsWith('```')) {
+    cleaned = cleaned.replace(/^```[a-zA-Z0-9_-]*\r?\n/, '').replace(/\r?\n```$/, '');
+  }
+  return cleaned.trim();
+}
 
 function isPdfArtifact(artifact) {
   if (!artifact) return false;
@@ -85,23 +101,50 @@ function buildSandboxDocument(activeArtifact, allArtifacts = []) {
   const title = (activeArtifact.title ? activeArtifact.title : '').toLowerCase();
   const rawCode = activeArtifact.code ? activeArtifact.code : '';
 
-  const errorBridgeScript = `
+  const sandboxBridgeScript = `
     <script>
-      window.onerror = function(msg, url, line) {
-        window.parent.postMessage({
-          source: 'xerif-sandbox',
-          type: 'runtime-error',
-          message: String(msg) + (line ? ' (Line ' + line + ')' : '')
-        }, '*');
-        return false;
-      };
-      window.addEventListener('unhandledrejection', function(e) {
-        window.parent.postMessage({
-          source: 'xerif-sandbox',
-          type: 'runtime-error',
-          message: 'Unhandled Promise Rejection: ' + (e.reason && e.reason.message ? e.reason.message : e.reason)
-        }, '*');
-      });
+      (function() {
+        function sendToParent(payload) {
+          try {
+            window.parent.postMessage(Object.assign({ source: 'xerif-sandbox' }, payload), '*');
+          } catch (e) {}
+        }
+        window.onerror = function(msg, url, line) {
+          sendToParent({
+            type: 'runtime-error',
+            message: String(msg) + (line ? ' (Line ' + line + ')' : '')
+          });
+          return false;
+        };
+        window.addEventListener('unhandledrejection', function(e) {
+          var reasonText = e.reason && e.reason.message ? e.reason.message : String(e.reason);
+          sendToParent({
+            type: 'runtime-error',
+            message: 'Unhandled Promise Rejection: ' + reasonText
+          });
+        });
+        ['log', 'warn', 'error'].forEach(function(level) {
+          var orig = console[level];
+          console[level] = function() {
+            var args = Array.prototype.slice.call(arguments).map(function(item) {
+              if (typeof item === 'object') {
+                try { return JSON.stringify(item); } catch (e) { return String(item); }
+              }
+              return String(item);
+            });
+            sendToParent({
+              type: 'console',
+              level: level,
+              message: args.join(' '),
+              time: new Date().toLocaleTimeString()
+            });
+            if (level === 'error') {
+              sendToParent({ type: 'runtime-error', message: args.join(' ') });
+            }
+            if (orig) orig.apply(console, arguments);
+          };
+        });
+      })();
     </script>
   `;
 
@@ -124,7 +167,7 @@ function buildSandboxDocument(activeArtifact, allArtifacts = []) {
     }
     svg { max-width: 100%; max-height: 90vh; height: auto; }
   </style>
-  ${errorBridgeScript}
+  ${sandboxBridgeScript}
 </head>
 <body>${rawCode}</body>
 </html>`;
@@ -144,14 +187,14 @@ function buildSandboxDocument(activeArtifact, allArtifacts = []) {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
-  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
-  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="[https://cdn.tailwindcss.com](https://cdn.tailwindcss.com)"></script>
+  <script crossorigin src="[https://unpkg.com/react@18/umd/react.development.js](https://unpkg.com/react@18/umd/react.development.js)"></script>
+  <script crossorigin src="[https://unpkg.com/react-dom@18/umd/react-dom.development.js](https://unpkg.com/react-dom@18/umd/react-dom.development.js)"></script>
+  <script src="[https://unpkg.com/@babel/standalone/babel.min.js](https://unpkg.com/@babel/standalone/babel.min.js)"></script>
   <style>
     body { margin: 0; background: #0b0f19; color: #f1f5f9; font-family: system-ui, sans-serif; }
   </style>
-  ${errorBridgeScript}
+  ${sandboxBridgeScript}
 </head>
 <body>
   <div id="root"></div>
@@ -203,7 +246,7 @@ ${rawCode}
 </html>`;
   }
 
-  const headInjection = `${errorBridgeScript}${siblingCss ? `\n<style id="xerif-bundled-css">\n${siblingCss}\n</style>` : ''}`;
+  const headInjection = `${sandboxBridgeScript}${siblingCss ? `\n<style id="xerif-bundled-css">\n${siblingCss}\n</style>` : ''}`;
   if (/<\/head>/i.test(htmlDoc)) {
     htmlDoc = htmlDoc.replace(/<\/head>/i, `${headInjection}\n</head>`);
   } else {
@@ -229,6 +272,7 @@ export default function ArtifactsPanel({
   workspacePath = '',
   onClose,
 }) {
+  const [extraArtifacts, setExtraArtifacts] = useState([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [activeTab, setActiveTab] = useState('preview');
   const [viewport, setViewport] = useState('desktop');
@@ -237,22 +281,33 @@ export default function ArtifactsPanel({
   const [isEditingCode, setIsEditingCode] = useState(false);
   const [editedCodes, setEditedCodes] = useState({});
   const [savedCodes, setSavedCodes] = useState({});
-  const [isRebuildingDoc, setIsRebuildingDoc] = useState(false);
+  const [debouncedState, setDebouncedState] = useState({ index: -1, code: '' });
+
+  const [isSavingFile, setIsSavingFile] = useState(false);
   const [isExtractingText, setIsExtractingText] = useState(false);
-  const [docFeedback, setDocFeedback] = useState(null);
+  const [openingFilePath, setOpeningFilePath] = useState('');
+  const [studioFeedback, setStudioFeedback] = useState(null);
 
   const [aiEditPrompt, setAiEditPrompt] = useState('');
   const [isAiRewriting, setIsAiRewriting] = useState(false);
+  const [isAutoFixingError, setIsAutoFixingError] = useState(false);
 
   const [reloadKey, setReloadKey] = useState(0);
   const [copied, setCopied] = useState(false);
   const [copiedPath, setCopiedPath] = useState('');
   const [runtimeError, setRuntimeError] = useState(null);
+  const [consoleLogs, setConsoleLogs] = useState([]);
+  const [showConsole, setShowConsole] = useState(false);
 
   const editorTextareaRef = useRef(null);
+  const syncedPathsRef = useRef({});
+
+  const combinedBaseArtifacts = useMemo(() => {
+    return [...artifacts, ...extraArtifacts];
+  }, [artifacts, extraArtifacts]);
 
   const resolvedArtifacts = useMemo(() => {
-    return artifacts.map((art, idx) => {
+    return combinedBaseArtifacts.map((art, idx) => {
       const currentText =
         editedCodes[idx] !== undefined
           ? editedCodes[idx]
@@ -264,14 +319,17 @@ export default function ArtifactsPanel({
         code: currentText,
       };
     });
-  }, [artifacts, editedCodes, savedCodes]);
+  }, [combinedBaseArtifacts, editedCodes, savedCodes]);
 
   useEffect(() => {
+    syncedPathsRef.current = {};
+    setExtraArtifacts([]);
     setEditedCodes({});
     setSavedCodes({});
     setIsEditingCode(false);
     setRuntimeError(null);
-    setDocFeedback(null);
+    setConsoleLogs([]);
+    setStudioFeedback(null);
 
     if (artifacts.length > 0) {
       const firstVisualIdx = artifacts.findIndex((a) => canOpenVisualTab(a));
@@ -285,8 +343,18 @@ export default function ArtifactsPanel({
 
   useEffect(() => {
     const handleSandboxMessage = (event) => {
-      if (event.data && event.data.source === 'xerif-sandbox' && event.data.type === 'runtime-error') {
+      if (!event.data || event.data.source !== 'xerif-sandbox') return;
+      if (event.data.type === 'runtime-error') {
         setRuntimeError(event.data.message);
+      } else if (event.data.type === 'console') {
+        setConsoleLogs((prev) => [
+          ...prev.slice(-49),
+          {
+            level: event.data.level,
+            message: event.data.message,
+            time: event.data.time,
+          },
+        ]);
       }
     };
     window.addEventListener('message', handleSandboxMessage);
@@ -300,39 +368,200 @@ export default function ArtifactsPanel({
   const isWebPreview = detectWebPreviewable(currentArtifact);
   const hasVisualTab = canOpenVisualTab(currentArtifact);
 
-  // الاستخراج التلقائي للنص إذا كان المستند ثنائياً ومحتواه النصي غير محمّل بعد
+  // تحديث مؤجل (Debounce) مرتبط برقم الملف النشط لمنع تداخل المعاينات
   useEffect(() => {
-    if (!isOpen || activeTab !== 'code' || !currentArtifact || !isDocumentFile) return;
-    if (currentArtifact.code && currentArtifact.code.trim().length > 0) return;
-    if (!currentArtifact.filePath || isExtractingText) return;
+    const liveCode = currentArtifact && currentArtifact.code ? currentArtifact.code : '';
+    if (debouncedState.index !== selectedIndex) {
+      setDebouncedState({ index: selectedIndex, code: liveCode });
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedState({ index: selectedIndex, code: liveCode });
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [currentArtifact, selectedIndex, debouncedState.index]);
 
+  // مزامنة المحتوى الفعلي من القرص الصلب تلقائياً عند فتح الاستوديو أو بعد تحديث الصفحة (F5)
+  useEffect(() => {
+    if (!isOpen || !currentArtifact || !currentArtifact.filePath) return;
+    if (editedCodes[selectedIndex] !== undefined) return;
+
+    const syncKey = `${selectedIndex}:${currentArtifact.filePath}:${reloadKey}`;
+    if (syncedPathsRef.current[syncKey]) return;
+
+    syncedPathsRef.current[syncKey] = true;
     let cancelled = false;
-    setIsExtractingText(true);
-    extractWorkspaceDocumentText(currentArtifact.filePath)
-      .then((res) => {
-        if (!cancelled && res && res.content) {
-          setSavedCodes((prev) => ({ ...prev, [selectedIndex]: res.content }));
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setDocFeedback({ type: 'error', text: err.message });
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setIsExtractingText(false);
-      });
+
+    if (isDocumentFile) {
+      if (activeTab === 'code') {
+        setIsExtractingText(true);
+      }
+      extractWorkspaceDocumentText(currentArtifact.filePath)
+        .then((res) => {
+          if (!cancelled && res && typeof res.content === 'string') {
+            setSavedCodes((prev) => ({ ...prev, [selectedIndex]: res.content }));
+          }
+        })
+        .catch((err) => {
+          delete syncedPathsRef.current[syncKey];
+          if (!cancelled && activeTab === 'code') {
+            setStudioFeedback({ type: 'error', text: err.message });
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setIsExtractingText(false);
+        });
+    } else {
+      readWorkspaceFileText(currentArtifact.filePath)
+        .then((res) => {
+          if (!cancelled && res && typeof res.content === 'string') {
+            setSavedCodes((prev) => ({ ...prev, [selectedIndex]: res.content }));
+          }
+        })
+        .catch(() => {
+          delete syncedPathsRef.current[syncKey];
+        });
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [isOpen, activeTab, currentArtifact, isDocumentFile, selectedIndex, isExtractingText]);
+  }, [isOpen, activeTab, currentArtifact, isDocumentFile, selectedIndex, reloadKey, editedCodes]);
 
-  if (!isOpen) return null;
+  const baseCodeForCurrent =
+    savedCodes[selectedIndex] !== undefined
+      ? savedCodes[selectedIndex]
+      : combinedBaseArtifacts[selectedIndex]
+      ? combinedBaseArtifacts[selectedIndex].code
+      : '';
 
   const hasUnsavedChanges =
-    editedCodes[selectedIndex] !== undefined &&
-    editedCodes[selectedIndex] !== (savedCodes[selectedIndex] !== undefined ? savedCodes[selectedIndex] : artifacts[selectedIndex]?.code);
+    editedCodes[selectedIndex] !== undefined && editedCodes[selectedIndex] !== baseCodeForCurrent;
+
+  // تحذير المتصفح عند محاولة تحديث الصفحة مع وجود تعديلات غير محفوظة
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const handleBeforeUnload = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedChanges]);
+
+  // حفظ المستند أو الكود على القرص الصلب
+  const handlePersistChanges = useCallback(async () => {
+    if (!currentArtifact || isSavingFile) return;
+    const latestContent = currentArtifact.code ? currentArtifact.code : '';
+
+    if (!currentArtifact.filePath) {
+      setSavedCodes((prev) => ({ ...prev, [selectedIndex]: latestContent }));
+      setEditedCodes((prev) => {
+        const copy = { ...prev };
+        delete copy[selectedIndex];
+        return copy;
+      });
+      setIsEditingCode(false);
+      setStudioFeedback({
+        type: 'success',
+        text: 'تم اعتماد التعديل في المعاينة الحية.',
+      });
+      setTimeout(() => setStudioFeedback(null), 2500);
+      return;
+    }
+
+    setIsSavingFile(true);
+    setStudioFeedback(null);
+    try {
+      if (isDocumentFile) {
+        if (!latestContent.trim()) {
+          throw new Error('لا يمكن حفظ مستند فارغ.');
+        }
+        const targetFormat = isPdf ? 'pdf' : 'docx';
+        await rebuildWorkspaceDocument({
+          filePath: currentArtifact.filePath,
+          content: latestContent,
+          format: targetFormat,
+        });
+        setActiveTab('preview');
+        setStudioFeedback({
+          type: 'success',
+          text: `تم تحديث ملف ${targetFormat.toUpperCase()} على القرص وعرض النسخة الجديدة.`,
+        });
+      } else {
+        await saveWorkspaceFile({
+          filePath: currentArtifact.filePath,
+          content: latestContent,
+        });
+        setStudioFeedback({
+          type: 'success',
+          text: `تم حفظ التعديلات في ${currentArtifact.title ? currentArtifact.title : 'الملف'} بنجاح.`,
+        });
+      }
+
+      const nextReload = reloadKey + 1;
+      const nextSyncKey = `${selectedIndex}:${currentArtifact.filePath}:${nextReload}`;
+      syncedPathsRef.current[nextSyncKey] = true;
+
+      setSavedCodes((prev) => ({ ...prev, [selectedIndex]: latestContent }));
+      setEditedCodes((prev) => {
+        const copy = { ...prev };
+        delete copy[selectedIndex];
+        return copy;
+      });
+      setIsEditingCode(false);
+      setReloadKey(nextReload);
+      setTimeout(() => setStudioFeedback(null), 3200);
+    } catch (err) {
+      setStudioFeedback({ type: 'error', text: err.message });
+    } finally {
+      setIsSavingFile(false);
+    }
+  }, [currentArtifact, isSavingFile, selectedIndex, isDocumentFile, isPdf, reloadKey]);
+
+  // التراجع عن التعديلات غير المحفوظة
+  const handleDiscardChanges = () => {
+    setEditedCodes((prev) => {
+      const copy = { ...prev };
+      delete copy[selectedIndex];
+      return copy;
+    });
+    setStudioFeedback({
+      type: 'success',
+      text: 'تم التراجع واستعادة آخر نسخة محفوظة.',
+    });
+    setTimeout(() => setStudioFeedback(null), 2000);
+  };
+
+  // اختصار Ctrl + S / Cmd + S للحفظ السريع
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (isEditingCode || hasUnsavedChanges) {
+          e.preventDefault();
+          handlePersistChanges();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isEditingCode, hasUnsavedChanges, handlePersistChanges]);
+
+  const sandboxHtml = useMemo(() => {
+    if (!currentArtifact || !isWebPreview) return '';
+    const activePreviewCode =
+      debouncedState.index === selectedIndex && debouncedState.code
+        ? debouncedState.code
+        : currentArtifact.code;
+    const previewArtifact = {
+      ...currentArtifact,
+      code: activePreviewCode,
+    };
+    return buildSandboxDocument(previewArtifact, resolvedArtifacts);
+  }, [currentArtifact, isWebPreview, debouncedState, selectedIndex, resolvedArtifacts]);
+
+  if (!isOpen) return null;
 
   const workspaceFileUrl =
     currentArtifact && currentArtifact.filePath
@@ -342,11 +571,6 @@ export default function ArtifactsPanel({
     currentArtifact && currentArtifact.filePath
       ? `${BACKEND_URL}/api/workspace/file?path=${encodeURIComponent(currentArtifact.filePath)}&download=1&v=${reloadKey}`
       : '';
-
-  const sandboxHtml = useMemo(() => {
-    if (!currentArtifact || !isWebPreview) return '';
-    return buildSandboxDocument(currentArtifact, resolvedArtifacts);
-  }, [currentArtifact, isWebPreview, resolvedArtifacts]);
 
   const handleCopyCode = async () => {
     if (!currentArtifact || !currentArtifact.code) return;
@@ -392,50 +616,10 @@ export default function ArtifactsPanel({
 
   const handleReloadPreview = () => {
     setRuntimeError(null);
+    setConsoleLogs([]);
     setReloadKey((k) => k + 1);
   };
 
-  // إعادة بناء ملف PDF أو Word على القرص انطلاقاً من المحتوى النصي المعدّل
-  const handleRebuildDocument = async () => {
-    if (!currentArtifact || !currentArtifact.filePath || isRebuildingDoc) return;
-    const updatedMarkdown = currentArtifact.code ? currentArtifact.code : '';
-    if (!updatedMarkdown.trim()) {
-      setDocFeedback({ type: 'error', text: 'لا يمكن حفظ مستند فارغ.' });
-      return;
-    }
-
-    setIsRebuildingDoc(true);
-    setDocFeedback(null);
-    try {
-      const targetFormat = isPdf ? 'pdf' : 'docx';
-      await rebuildWorkspaceDocument({
-        filePath: currentArtifact.filePath,
-        content: updatedMarkdown,
-        format: targetFormat,
-      });
-
-      setSavedCodes((prev) => ({ ...prev, [selectedIndex]: updatedMarkdown }));
-      setEditedCodes((prev) => {
-        const copy = { ...prev };
-        delete copy[selectedIndex];
-        return copy;
-      });
-      setIsEditingCode(false);
-      setReloadKey((k) => k + 1);
-      setActiveTab('preview');
-      setDocFeedback({
-        type: 'success',
-        text: `تم تحديث ملف ${targetFormat.toUpperCase()} بنجاح وعرض النسخة الجديدة.`,
-      });
-      setTimeout(() => setDocFeedback(null), 3500);
-    } catch (err) {
-      setDocFeedback({ type: 'error', text: err.message });
-    } finally {
-      setIsRebuildingDoc(false);
-    }
-  };
-
-  // إدراج تنسيق Markdown سريع عند موضع المؤشر
   const insertMarkdownSyntax = (prefix, suffix = '') => {
     const el = editorTextareaRef.current;
     const currentText = currentArtifact && currentArtifact.code ? currentArtifact.code : '';
@@ -454,28 +638,117 @@ export default function ArtifactsPanel({
     });
   };
 
-  // تعديل المحتوى النصي للمستند بمساعدة الذكاء الاصطناعي
-  const handleAiDocumentEdit = async (e) => {
+  // تعديل المحتوى النصي أو الكود البرمجي بمساعدة الذكاء الاصطناعي
+  const handleAiEditSubmit = async (e) => {
     e.preventDefault();
     if (!aiEditPrompt.trim() || isAiRewriting || !currentArtifact) return;
 
     setIsAiRewriting(true);
-    setDocFeedback(null);
+    setStudioFeedback(null);
     try {
-      const instruction = `عدّل محتوى مستند Markdown التالي وفق التعليمات المطلوبة بدقة، وأعد إخراج كامل نص Markdown المعدّل فقط دون أي مقدمات أو شروحات إضافية:\n\n[التعليمات]: ${aiEditPrompt}\n\n[المستند الحالي]:\n${currentArtifact.code}`;
-      const res = await enhanceUserPrompt(instruction, 'doc-studio-editor');
+      const instruction = isDocumentFile
+        ? `عدّل محتوى مستند Markdown التالي وفق التعليمات المطلوبة بدقة، وأعد إخراج كامل نص Markdown المعدّل فقط دون أي مقدمات أو شروحات إضافية:\n\n[التعليمات]: ${aiEditPrompt}\n\n[المستند الحالي]:\n${currentArtifact.code}`
+        : `Modify the following ${currentArtifact.language ? currentArtifact.language : 'code'} file according to the instructions below. Return ONLY the complete, valid updated raw code with NO markdown backtick fences and NO explanations:\n\n[Instructions]: ${aiEditPrompt}\n\n[Current Code]:\n${currentArtifact.code}`;
+
+      const res = await enhanceUserPrompt(instruction, 'studio-inline-editor');
       if (res && res.success && res.enhancedPrompt) {
-        setEditedCodes((prev) => ({ ...prev, [selectedIndex]: res.enhancedPrompt }));
+        const cleanOutput = isDocumentFile
+          ? res.enhancedPrompt.trim()
+          : stripMarkdownFences(res.enhancedPrompt);
+
+        setEditedCodes((prev) => ({ ...prev, [selectedIndex]: cleanOutput }));
         setAiEditPrompt('');
-        setDocFeedback({
+        setRuntimeError(null);
+        setStudioFeedback({
           type: 'success',
-          text: 'تم تطبيق التعديل الذكي على النص. اضغط «حفظ وتحديث المستند» لاعتماده.',
+          text: isDocumentFile
+            ? 'تم تطبيق التعديل الذكي. اضغط «حفظ وتحديث» لاعتماده في المستند.'
+            : 'تم تحديث الكود بالذكاء الاصطناعي ومعاينته حياً. اضغط «حفظ الملف» لتثبيته على القرص.',
         });
       }
     } catch (err) {
-      setDocFeedback({ type: 'error', text: err.message });
+      setStudioFeedback({ type: 'error', text: err.message });
     } finally {
       setIsAiRewriting(false);
+    }
+  };
+
+  // إصلاح ذاتي للأخطاء البرمجية المكتشفة في المعاينة الحية
+  const handleAutoFixRuntimeError = async () => {
+    if (!runtimeError || !currentArtifact || isAutoFixingError) return;
+
+    setIsAutoFixingError(true);
+    setStudioFeedback(null);
+    try {
+      const fixInstruction = `Fix the following runtime error in this ${
+        currentArtifact.language ? currentArtifact.language : 'code'
+      } file. Return ONLY the complete, fixed raw code without markdown backticks or explanations.\n\n[Runtime Error]: ${runtimeError}\n\n[Code]:\n${currentArtifact.code}`;
+
+      const res = await enhanceUserPrompt(fixInstruction, 'studio-autofix');
+      if (res && res.success && res.enhancedPrompt) {
+        const fixedCode = stripMarkdownFences(res.enhancedPrompt);
+        setEditedCodes((prev) => ({ ...prev, [selectedIndex]: fixedCode }));
+        setRuntimeError(null);
+        setReloadKey((k) => k + 1);
+        setStudioFeedback({
+          type: 'success',
+          text: 'تم إصلاح الخطأ البرمجي تلقائياً وتحديث المعاينة الحية.',
+        });
+      }
+    } catch (err) {
+      setStudioFeedback({ type: 'error', text: err.message });
+    } finally {
+      setIsAutoFixingError(false);
+    }
+  };
+
+  // فتح أي ملف من قائمة الملفات في الاستوديو
+  const handleOpenWorkspaceFile = async (filePath) => {
+    const existingIdx = resolvedArtifacts.findIndex((a) => a.filePath === filePath);
+    if (existingIdx !== -1) {
+      setSelectedIndex(existingIdx);
+      setActiveTab(canOpenVisualTab(resolvedArtifacts[existingIdx]) ? 'preview' : 'code');
+      return;
+    }
+
+    setOpeningFilePath(filePath);
+    setStudioFeedback(null);
+    try {
+      const fileName = filePath.split(/[/\\]/).pop() || 'file.txt';
+      const ext = fileName.includes('.') ? fileName.split('.').pop().toLowerCase() : 'txt';
+      const isBinaryDoc = ext === 'pdf' || ext === 'docx' || ext === 'doc';
+
+      let loadedContent = '';
+      if (!isBinaryDoc) {
+        const res = await readWorkspaceFileText(filePath);
+        loadedContent = res && res.content ? res.content : '';
+      }
+
+      const newArtifact = {
+        title: fileName,
+        language: ext,
+        filePath,
+        code: loadedContent,
+      };
+
+      const nextIndex = resolvedArtifacts.length;
+      setExtraArtifacts((prev) => [...prev, newArtifact]);
+      setSelectedIndex(nextIndex);
+      setActiveTab(canOpenVisualTab(newArtifact) ? 'preview' : 'code');
+    } catch (err) {
+      setStudioFeedback({ type: 'error', text: err.message });
+    } finally {
+      setOpeningFilePath('');
+    }
+  };
+
+  const toggleSplitView = () => {
+    if (activeTab === 'split') {
+      setActiveTab('preview');
+    } else {
+      setIsExpanded(true);
+      setIsEditingCode(true);
+      setActiveTab('split');
     }
   };
 
@@ -491,16 +764,18 @@ export default function ArtifactsPanel({
   }, [currentArtifact]);
 
   const canShowSourceTab = currentArtifact
-    ? Boolean(currentArtifact.code) ? true : isDocumentFile
+    ? Boolean(currentArtifact.code)
+      ? true
+      : isDocumentFile
     : false;
 
   return (
     <aside
       className={`h-full border-s border-obsidian-800 bg-obsidian-950 flex flex-col shrink-0 transition-all duration-300 z-20 ${
-        isExpanded ? 'w-[74vw] max-w-5xl' : 'w-[460px] xl:w-[560px] max-w-full'
+        isExpanded ? 'w-[78vw] max-w-6xl' : 'w-[460px] xl:w-[560px] max-w-full'
       }`}
     >
-      {/* 1. الشريط العلوي لاستوديو الأكواد والمستندات */}
+      {/* 1. الشريط العلوي */}
       <div className="h-14 px-4 border-b border-obsidian-800 bg-obsidian-900/90 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-7 h-7 rounded-lg bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center shrink-0">
@@ -511,8 +786,14 @@ export default function ArtifactsPanel({
             )}
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-bold text-white truncate">
-              {isDocumentFile ? 'استوديو المستندات والمعاينة' : 'استوديو الأكواد والمعاينة الحية'}
+            <div className="text-xs font-bold text-white truncate flex items-center gap-1.5">
+              <span>{isDocumentFile ? 'استوديو المستندات والمعاينة' : 'استوديو الأكواد والمعاينة الحية'}</span>
+              {hasUnsavedChanges && (
+                <span
+                  className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+                  title="توجد تعديلات غير محفوظة"
+                />
+              )}
             </div>
             {currentArtifact && currentArtifact.filePath && (
               <div dir="ltr" className="text-[10px] font-mono text-slate-400 truncate">
@@ -542,7 +823,7 @@ export default function ArtifactsPanel({
         </div>
       </div>
 
-      {/* 2. شريط اختيار الملفات/المخرجات في الجلسة */}
+      {/* 2. شريط اختيار الملفات/المخرجات */}
       {resolvedArtifacts.length > 0 && (
         <div className="px-3 py-2 border-b border-obsidian-800/80 bg-obsidian-900/50 flex items-center gap-1.5 overflow-x-auto">
           {resolvedArtifacts.map((art, idx) => {
@@ -557,7 +838,7 @@ export default function ArtifactsPanel({
                 onClick={() => {
                   setSelectedIndex(idx);
                   setRuntimeError(null);
-                  setDocFeedback(null);
+                  setStudioFeedback(null);
                   setActiveTab(visualBadge ? 'preview' : 'code');
                 }}
                 dir="ltr"
@@ -615,6 +896,22 @@ export default function ArtifactsPanel({
             <span>{isDocumentFile ? 'المحتوى النصي' : 'الكود'}</span>
           </button>
 
+          {isWebPreview && (
+            <button
+              type="button"
+              onClick={toggleSplitView}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+                activeTab === 'split'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+              title="عرض الكود والمعاينة الحية جنباً إلى جنب"
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              <span>مزدوج</span>
+            </button>
+          )}
+
           {modifiedFiles.length > 0 && (
             <button
               type="button"
@@ -631,10 +928,10 @@ export default function ArtifactsPanel({
           )}
         </div>
 
-        {/* أدوات السياق */}
-        {activeTab === 'preview' && hasVisualTab && (
-          <div className="flex items-center gap-1">
-            {isWebPreview && (
+        {/* أدوات المعاينة والتحرير */}
+        <div className="flex items-center gap-1.5">
+          {(activeTab === 'preview' || activeTab === 'split') && isWebPreview && (
+            <>
               <div className="hidden sm:flex items-center bg-obsidian-900 p-0.5 rounded-lg border border-obsidian-800">
                 <button
                   type="button"
@@ -667,46 +964,24 @@ export default function ArtifactsPanel({
                   <Smartphone className="w-3.5 h-3.5" />
                 </button>
               </div>
-            )}
 
-            {(isWebPreview || isDocumentFile) && (
               <button
                 type="button"
-                onClick={handleReloadPreview}
-                className="p-1.5 rounded-lg bg-obsidian-900 hover:bg-obsidian-800 border border-obsidian-800 text-slate-300 transition"
-                title="تحديث المعاينة"
+                onClick={() => setShowConsole(!showConsole)}
+                className={`px-2 py-1 rounded-lg border text-[11px] font-mono flex items-center gap-1 transition ${
+                  showConsole
+                    ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                    : 'bg-obsidian-900 border-obsidian-800 text-slate-400 hover:text-white'
+                }`}
+                title="سجل Console للمعاينة"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <Terminal className="w-3.5 h-3.5" />
+                <span>{consoleLogs.length}</span>
               </button>
-            )}
+            </>
+          )}
 
-            {(isWebPreview || isPdf) && (
-              <button
-                type="button"
-                onClick={handleOpenExternalTab}
-                className="p-1.5 rounded-lg bg-obsidian-900 hover:bg-obsidian-800 border border-obsidian-800 text-cyan-300 transition"
-                title="فتح في تبويب متصفح مستقل"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-              </button>
-            )}
-
-            {isDocumentFile && (
-              <button
-                type="button"
-                onClick={handleDownloadArtifact}
-                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition"
-                title="تحميل الملف"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>تحميل {isPdf ? 'PDF' : 'DOCX'}</span>
-              </button>
-            )}
-          </div>
-        )}
-
-        {activeTab === 'code' && currentArtifact && (
-          <div className="flex items-center gap-1.5">
+          {(activeTab === 'code' || activeTab === 'split') && currentArtifact && (
             <button
               type="button"
               onClick={() => setIsEditingCode(!isEditingCode)}
@@ -715,63 +990,105 @@ export default function ArtifactsPanel({
                   ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
                   : 'bg-obsidian-900 border-obsidian-800 text-slate-300 hover:text-white'
               }`}
-              title="تعديل النص وإعادة بناء المستند"
+              title="تفعيل التحرير المباشر"
             >
               <Pencil className="w-3 h-3" />
-              <span>{isEditingCode ? 'معاينة النص' : 'تعديل المحتوى'}</span>
+              <span>{isEditingCode ? 'قراءة فقط' : 'تعديل'}</span>
             </button>
+          )}
 
-            {isDocumentFile && (isEditingCode || hasUnsavedChanges) && (
+          {currentArtifact && hasUnsavedChanges && (
+            <button
+              type="button"
+              onClick={handleDiscardChanges}
+              className="p-1.5 rounded-lg bg-obsidian-900 hover:bg-rose-500/15 border border-obsidian-800 text-slate-400 hover:text-rose-300 transition"
+              title="تراجع عن التعديلات غير المحفوظة"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {currentArtifact && (isEditingCode || hasUnsavedChanges) && (
+            <button
+              type="button"
+              disabled={isSavingFile}
+              onClick={handlePersistChanges}
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1.5 shadow-sm transition"
+              title="حفظ التعديلات على القرص (Ctrl + S)"
+            >
+              {isSavingFile ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Save className="w-3 h-3" />
+              )}
+              <span>
+                {isDocumentFile
+                  ? `حفظ وتحديث ${isPdf ? 'PDF' : 'DOCX'}`
+                  : currentArtifact.filePath
+                  ? 'حفظ الملف'
+                  : 'اعتماد'}
+              </span>
+            </button>
+          )}
+
+          {(isWebPreview || isDocumentFile) && activeTab !== 'files' && (
+            <button
+              type="button"
+              onClick={handleReloadPreview}
+              className="p-1.5 rounded-lg bg-obsidian-900 hover:bg-obsidian-800 border border-obsidian-800 text-slate-300 transition"
+              title="تحديث ومزامنة من القرص"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {(isWebPreview || isPdf) && activeTab !== 'files' && (
+            <button
+              type="button"
+              onClick={handleOpenExternalTab}
+              className="p-1.5 rounded-lg bg-obsidian-900 hover:bg-obsidian-800 border border-obsidian-800 text-cyan-300 transition"
+              title="فتح في تبويب متصفح مستقل"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {currentArtifact && activeTab !== 'files' && (
+            <>
               <button
                 type="button"
-                disabled={isRebuildingDoc}
-                onClick={handleRebuildDocument}
-                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1.5 shadow-sm transition"
-                title="إعادة توليد ملف PDF أو Word بالتعديلات الجديدة"
+                onClick={handleCopyCode}
+                className="p-1.5 rounded-lg bg-obsidian-900 hover:bg-obsidian-800 border border-obsidian-800 text-slate-300 transition"
+                title="نسخ المحتوى"
               >
-                {isRebuildingDoc ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : (
-                  <Save className="w-3 h-3" />
-                )}
-                <span>حفظ وتحديث {isPdf ? 'PDF' : 'DOCX'}</span>
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
               </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleCopyCode}
-              className="px-2 py-1 rounded-lg bg-obsidian-900 hover:bg-obsidian-800 border border-obsidian-800 text-slate-300 text-[11px] flex items-center gap-1 transition"
-            >
-              {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-              <span>{copied ? 'نُسخ' : 'نسخ'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleDownloadArtifact}
-              className="p-1.5 rounded-lg bg-obsidian-900 hover:bg-obsidian-800 border border-obsidian-800 text-cyan-300 transition"
-              title="تحميل الملف"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
+              <button
+                type="button"
+                onClick={handleDownloadArtifact}
+                className="p-1.5 rounded-lg bg-obsidian-900 hover:bg-obsidian-800 border border-obsidian-800 text-emerald-300 transition"
+                title="تحميل الملف"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
-      {/* إشعار حالة التحديث أو الخطأ */}
-      {docFeedback && (
+      {/* إشعار حالة الحفظ أو التعديل الذكي */}
+      {studioFeedback && (
         <div
           className={`px-3.5 py-2 text-xs flex items-center justify-between border-b ${
-            docFeedback.type === 'error'
+            studioFeedback.type === 'error'
               ? 'bg-rose-950/80 border-rose-700/50 text-rose-200'
               : 'bg-emerald-950/80 border-emerald-700/50 text-emerald-200'
           }`}
         >
-          <span>{docFeedback.text}</span>
+          <span>{studioFeedback.text}</span>
           <button
             type="button"
-            onClick={() => setDocFeedback(null)}
+            onClick={() => setStudioFeedback(null)}
             className="text-slate-400 hover:text-white"
           >
             ×
@@ -786,7 +1103,7 @@ export default function ArtifactsPanel({
             <Code2 className="w-10 h-10 text-slate-600" />
             <div className="text-sm font-semibold text-slate-300">لا توجد مخرجات محددة حالياً</div>
             <p className="text-xs text-slate-500 max-w-xs leading-relaxed">
-              اطلب من الوكيل بناء تطبيق ويب أو إنشاء تقرير PDF أو مستند Word وسيظهر هنا فوراً.
+              اطلب من الوكيل بناء واجهة ويب أو إنشاء تقرير PDF أو مستند Word وسيظهر هنا فوراً.
             </p>
           </div>
         ) : activeTab === 'preview' && isPdf ? (
@@ -807,37 +1124,6 @@ export default function ArtifactsPanel({
               onDownload={handleDownloadArtifact}
             />
           </div>
-        ) : activeTab === 'preview' && isWebPreview ? (
-          <div className="flex-1 flex flex-col overflow-hidden">
-            <div className="flex-1 overflow-auto flex justify-center bg-[#060911]">
-              <iframe
-                key={`${selectedIndex}-${reloadKey}`}
-                title={currentArtifact.title ? currentArtifact.title : 'Live Sandbox Preview'}
-                srcDoc={sandboxHtml}
-                sandbox="allow-scripts allow-forms allow-modals allow-popups"
-                className={`h-full bg-white transition-all duration-200 ${viewportWidths[viewport]}`}
-              />
-            </div>
-
-            {runtimeError && (
-              <div
-                dir="ltr"
-                className="px-3.5 py-2 bg-rose-950/90 border-t border-rose-500/40 text-rose-200 text-xs font-mono flex items-center justify-between gap-2"
-              >
-                <div className="flex items-center gap-2 truncate">
-                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                  <span className="truncate">{runtimeError}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setRuntimeError(null)}
-                  className="text-rose-300 hover:text-white shrink-0"
-                >
-                  ×
-                </button>
-              </div>
-            )}
-          </div>
         ) : activeTab === 'files' ? (
           <div className="flex-1 overflow-y-auto p-4 space-y-3">
             <div className="text-xs text-slate-400 flex items-center justify-between">
@@ -848,176 +1134,296 @@ export default function ArtifactsPanel({
             </div>
 
             <div className="space-y-2">
-              {modifiedFiles.map((filePath, idx) => {
-                const matchingIdx = resolvedArtifacts.findIndex((a) => a.filePath === filePath);
-                return (
-                  <div
-                    key={idx}
-                    className="p-3 rounded-xl bg-obsidian-900 border border-obsidian-800 flex items-center justify-between gap-2"
-                  >
-                    <div dir="ltr" className="font-mono text-xs text-slate-200 truncate">
-                      {filePath}
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {matchingIdx !== -1 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedIndex(matchingIdx);
-                            setActiveTab(canOpenVisualTab(resolvedArtifacts[matchingIdx]) ? 'preview' : 'code');
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-[11px] font-semibold transition"
-                        >
-                          فتح
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await navigator.clipboard.writeText(filePath);
-                          setCopiedPath(filePath);
-                          setTimeout(() => setCopiedPath(''), 1500);
-                        }}
-                        className="p-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 text-slate-400 hover:text-white transition"
-                        title="نسخ المسار"
-                      >
-                        {copiedPath === filePath ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    </div>
+              {modifiedFiles.map((filePath, idx) => (
+                <div
+                  key={idx}
+                  className="p-3 rounded-xl bg-obsidian-900 border border-obsidian-800 flex items-center justify-between gap-2"
+                >
+                  <div dir="ltr" className="font-mono text-xs text-slate-200 truncate">
+                    {filePath}
                   </div>
-                );
-              })}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={openingFilePath === filePath}
+                      onClick={() => handleOpenWorkspaceFile(filePath)}
+                      className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-[11px] font-semibold flex items-center gap-1 transition"
+                    >
+                      {openingFilePath === filePath ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : null}
+                      <span>فتح وتحرير</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(filePath);
+                        setCopiedPath(filePath);
+                        setTimeout(() => setCopiedPath(''), 1500);
+                      }}
+                      className="p-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 text-slate-400 hover:text-white transition"
+                      title="نسخ المسار"
+                    >
+                      {copiedPath === filePath ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         ) : (
-          /* عرض أو تحرير الكود المصدري أو المحتوى النصي للمستند */
-          <div className="flex-1 flex flex-col overflow-hidden">
-            {/* شريط أدوات التنسيق السريع + التعديل بالذكاء الاصطناعي للمستندات */}
-            {isEditingCode && isDocumentFile && (
-              <div className="p-2.5 border-b border-obsidian-800 bg-obsidian-900/90 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => insertMarkdownSyntax('## ', '')}
-                      className="p-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 text-slate-300 hover:text-cyan-300 transition"
-                      title="إدراج عنوان فرعي"
-                    >
-                      <Heading2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => insertMarkdownSyntax('**', '**')}
-                      className="p-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 text-slate-300 hover:text-cyan-300 transition"
-                      title="نص عريض"
-                    >
-                      <Bold className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => insertMarkdownSyntax('- ', '')}
-                      className="p-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 text-slate-300 hover:text-cyan-300 transition"
-                      title="نقطة قائمة"
-                    >
-                      <List className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        insertMarkdownSyntax(
-                          '\n| البند | التفاصيل |\n| --- | --- |\n| عنصر 1 | وصف |\n',
-                          ''
-                        )
-                      }
-                      className="p-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 text-slate-300 hover:text-cyan-300 transition"
-                      title="إدراج جدول"
-                    >
-                      <Table className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <span className="text-[11px] text-slate-400">
-                    صيغة Markdown — تُحوَّل تلقائياً إلى {isPdf ? 'PDF' : 'Word'}
-                  </span>
-                </div>
-
-                {/* شريط التعديل الذكي بالذكاء الاصطناعي */}
-                <form onSubmit={handleAiDocumentEdit} className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    dir="auto"
-                    value={aiEditPrompt}
-                    onChange={(e) => setAiEditPrompt(e.target.value)}
-                    placeholder="اطلب تعديلاً ذكياً على النص (مثلاً: أضف خاتمة أو وسّع الجدول)..."
-                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-obsidian-950 border border-obsidian-700 focus:border-cyan-500 text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!aiEditPrompt.trim() || isAiRewriting}
-                    className="px-2.5 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-500/40 text-cyan-200 text-xs font-semibold flex items-center gap-1 disabled:opacity-40 transition shrink-0"
-                  >
-                    {isAiRewriting ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="w-3.5 h-3.5" />
+          /* منطقة تجمع بين الكود والمعاينة الحية (تبويب منفرد أو عرض مزدوج Split) */
+          <div className="flex-1 overflow-hidden flex flex-col lg:flex-row">
+            {/* القسم الأيمن/الأول: المحرر البرمجي أو النصي */}
+            {(activeTab === 'code' || activeTab === 'split') && (
+              <div
+                className={`flex flex-col overflow-hidden ${
+                  activeTab === 'split'
+                    ? 'w-full lg:w-1/2 h-1/2 lg:h-full border-b lg:border-b-0 lg:border-e border-obsidian-800'
+                    : 'flex-1 h-full'
+                }`}
+              >
+                {/* شريط التعديل الذكي بالذكاء الاصطناعي + أدوات التنسيق */}
+                {isEditingCode && (
+                  <div className="p-2.5 border-b border-obsidian-800 bg-obsidian-900/90 space-y-2">
+                    {isDocumentFile && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => insertMarkdownSyntax('## ', '')}
+                            className="p-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 text-slate-300 hover:text-cyan-300 transition"
+                            title="إدراج عنوان فرعي"
+                          >
+                            <Heading2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => insertMarkdownSyntax('**', '**')}
+                            className="p-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 text-slate-300 hover:text-cyan-300 transition"
+                            title="نص عريض"
+                          >
+                            <Bold className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => insertMarkdownSyntax('- ', '')}
+                            className="p-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 text-slate-300 hover:text-cyan-300 transition"
+                            title="نقطة قائمة"
+                          >
+                            <List className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              insertMarkdownSyntax(
+                                '\n| البند | التفاصيل |\n| --- | --- |\n| عنصر 1 | وصف |\n',
+                                ''
+                              )
+                            }
+                            className="p-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 text-slate-300 hover:text-cyan-300 transition"
+                            title="إدراج جدول"
+                          >
+                            <Table className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <span className="text-[11px] text-slate-400">
+                          Markdown → {isPdf ? 'PDF' : 'Word'}
+                        </span>
+                      </div>
                     )}
-                    <span>تعديل ذكي</span>
-                  </button>
-                </form>
+
+                    <form onSubmit={handleAiEditSubmit} className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        dir="auto"
+                        value={aiEditPrompt}
+                        onChange={(e) => setAiEditPrompt(e.target.value)}
+                        placeholder={
+                          isDocumentFile
+                            ? 'اطلب تعديلاً ذكياً على النص (مثلاً: أضف خاتمة أو وسّع الجدول)...'
+                            : 'اطلب تعديلاً برمجياً ذكياً (مثلاً: أضف رسم بياني أو حسّن الألوان)...'
+                        }
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-obsidian-950 border border-obsidian-700 focus:border-cyan-500 text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!aiEditPrompt.trim() || isAiRewriting}
+                        className="px-2.5 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-500/40 text-cyan-200 text-xs font-semibold flex items-center gap-1 disabled:opacity-40 transition shrink-0"
+                      >
+                        {isAiRewriting ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        <span>تعديل ذكي</span>
+                      </button>
+                    </form>
+                  </div>
+                )}
+
+                {isExtractingText ? (
+                  <div className="flex-1 flex flex-col items-center justify-center gap-2 text-xs text-slate-300">
+                    <Loader2 className="w-6 h-6 text-cyan-400 animate-spin" />
+                    <span>جاري استخراج المحتوى النصي من المستند...</span>
+                  </div>
+                ) : isEditingCode ? (
+                  <textarea
+                    ref={editorTextareaRef}
+                    dir={isDocumentFile ? 'auto' : 'ltr'}
+                    value={currentArtifact.code}
+                    onChange={(e) =>
+                      setEditedCodes((prev) => ({
+                        ...prev,
+                        [selectedIndex]: e.target.value,
+                      }))
+                    }
+                    spellCheck={false}
+                    placeholder={
+                      isDocumentFile
+                        ? 'اكتب أو عدّل محتوى المستند بصيغة Markdown هنا...'
+                        : 'اكتب أو عدّل الكود البرمجي هنا (Ctrl + S للحفظ)...'
+                    }
+                    className={`flex-1 w-full p-4 bg-[#080b12] text-slate-100 focus:outline-none resize-none leading-[1.7] ${
+                      isDocumentFile ? 'text-sm font-sans' : 'text-[13px] font-mono'
+                    }`}
+                  />
+                ) : (
+                  <div
+                    dir={isDocumentFile ? 'auto' : 'ltr'}
+                    className="flex-1 overflow-auto font-mono text-[13px] leading-[1.65]"
+                  >
+                    <table className="w-full border-collapse">
+                      <tbody>
+                        {codeLines.map((line, i) => (
+                          <tr key={i} className="hover:bg-obsidian-900/60">
+                            <td
+                              dir="ltr"
+                              className="select-none px-3 py-0.5 text-center text-[11px] text-slate-600 w-12 align-top"
+                            >
+                              {i + 1}
+                            </td>
+                            <td
+                              dir={isDocumentFile ? 'auto' : 'ltr'}
+                              className="px-3 py-0.5 text-slate-200 whitespace-pre-wrap break-words"
+                            >
+                              {line ? line : ' '}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             )}
 
-            {isExtractingText ? (
-              <div className="flex-1 flex flex-col items-center justify-center gap-2 text-xs text-slate-300">
-                <Loader2 className="w-6 h-6 text-cyan-400 animate-spin" />
-                <span>جاري استخراج المحتوى النصي من المستند...</span>
-              </div>
-            ) : isEditingCode ? (
-              <textarea
-                ref={editorTextareaRef}
-                dir={isDocumentFile ? 'auto' : 'ltr'}
-                value={currentArtifact.code}
-                onChange={(e) =>
-                  setEditedCodes((prev) => ({
-                    ...prev,
-                    [selectedIndex]: e.target.value,
-                  }))
-                }
-                spellCheck={false}
-                placeholder="اكتب أو عدّل محتوى المستند بصيغة Markdown هنا..."
-                className={`flex-1 w-full p-4 bg-[#080b12] text-slate-100 focus:outline-none resize-none leading-[1.75] ${
-                  isDocumentFile ? 'text-sm font-sans' : 'text-[13px] font-mono'
-                }`}
-              />
-            ) : (
+            {/* القسم الثاني: المعاينة الحية للويب + وحدة Console + الإصلاح الذاتي */}
+            {(activeTab === 'preview' || activeTab === 'split') && isWebPreview && (
               <div
-                dir={isDocumentFile ? 'auto' : 'ltr'}
-                className="flex-1 overflow-auto font-mono text-[13px] leading-[1.65]"
+                className={`flex flex-col overflow-hidden ${
+                  activeTab === 'split' ? 'w-full lg:w-1/2 h-1/2 lg:h-full' : 'flex-1 h-full'
+                }`}
               >
-                <table className="w-full border-collapse">
-                  <tbody>
-                    {codeLines.map((line, i) => (
-                      <tr key={i} className="hover:bg-obsidian-900/60">
-                        <td
-                          dir="ltr"
-                          className="select-none px-3 py-0.5 text-center text-[11px] text-slate-600 w-12 align-top"
+                <div className="flex-1 overflow-auto flex justify-center bg-[#060911]">
+                  <iframe
+                    key={`${selectedIndex}-${reloadKey}`}
+                    title={currentArtifact.title ? currentArtifact.title : 'Live Sandbox Preview'}
+                    srcDoc={sandboxHtml}
+                    sandbox="allow-scripts allow-forms allow-modals allow-popups"
+                    className={`h-full bg-white transition-all duration-200 ${viewportWidths[viewport]}`}
+                  />
+                </div>
+
+                {/* وحدة تحكم Console المدمجة */}
+                {showConsole && (
+                  <div
+                    dir="ltr"
+                    className="h-36 border-t border-obsidian-800 bg-[#070a10] flex flex-col font-mono text-[11px]"
+                  >
+                    <div className="px-3 py-1 bg-obsidian-900 border-b border-obsidian-800 flex items-center justify-between text-slate-400">
+                      <span>Sandbox Console ({consoleLogs.length})</span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConsoleLogs([])}
+                          className="hover:text-white flex items-center gap-1"
                         >
-                          {i + 1}
-                        </td>
-                        <td
-                          dir={isDocumentFile ? 'auto' : 'ltr'}
-                          className="px-3 py-0.5 text-slate-200 whitespace-pre-wrap break-words"
+                          <Trash2 className="w-3 h-3" />
+                          <span>Clear</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowConsole(false)}
+                          className="hover:text-white"
                         >
-                          {line ? line : ' '}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex-1 overflow-y-auto p-2 space-y-1">
+                      {consoleLogs.length === 0 ? (
+                        <div className="text-slate-600">No console output yet...</div>
+                      ) : (
+                        consoleLogs.map((entry, idx) => (
+                          <div
+                            key={idx}
+                            className={
+                              entry.level === 'error'
+                                ? 'text-rose-400'
+                                : entry.level === 'warn'
+                                ? 'text-amber-300'
+                                : 'text-slate-300'
+                            }
+                          >
+                            <span className="text-slate-600 me-2">[{entry.time}]</span>
+                            <span>{entry.message}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* شريط الخطأ البرمجي مع زر الإصلاح الذاتي بالذكاء الاصطناعي */}
+                {runtimeError && (
+                  <div
+                    dir="ltr"
+                    className="px-3.5 py-2 bg-rose-950/95 border-t border-rose-500/40 text-rose-200 text-xs font-mono flex items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-2 truncate">
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span className="truncate">{runtimeError}</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isAutoFixingError}
+                        onClick={handleAutoFixRuntimeError}
+                        dir="rtl"
+                        className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white font-sans text-[11px] font-semibold flex items-center gap-1 transition"
+                      >
+                        {isAutoFixingError ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Wrench className="w-3 h-3" />
+                        )}
+                        <span>إصلاح تلقائي</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRuntimeError(null)}
+                        className="text-rose-300 hover:text-white"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
